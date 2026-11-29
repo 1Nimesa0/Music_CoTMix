@@ -25,6 +25,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = ROOT / "data" / "MusicGenre" / "manifest.csv"
 AUDIO_SRC = ROOT / "data" / "audio"
+ESC50_AUDIO_SRC = ROOT / "data" / "esc50" / "ESC-50-master" / "audio"
+ESC50_META_SRC = ROOT / "data" / "esc50" / "ESC-50-master" / "meta" / "esc50.csv"
 NOTEBOOK_SRC = ROOT / "notebooks" / "Music_Genre_EDA_and_Visualization.ipynb"
 BUNDLE_DIR = ROOT / "kaggle_bundle"
 KERNEL_BUNDLE_DIR = ROOT / "kaggle_bundle_kernel"
@@ -71,27 +73,27 @@ def build_metadata_csv(dest_csv: Path) -> int:
     return len(rows)
 
 
-def link_or_copy_audio(dest_audio: Path, copy_files: bool = False) -> None:
-    if dest_audio.exists() or dest_audio.is_symlink():
-        if dest_audio.is_symlink() or (os.name == "nt" and dest_audio.is_dir()):
+def link_or_copy_dir(src_dir: Path, dest_dir: Path, copy_files: bool = False) -> None:
+    if dest_dir.exists() or dest_dir.is_symlink():
+        if dest_dir.is_symlink() or (os.name == "nt" and dest_dir.is_dir()):
             try:
-                os.rmdir(dest_audio)  # removes NTFS junction without deleting target files
+                os.rmdir(dest_dir)  # removes NTFS junction without deleting target files
             except OSError:
-                shutil.rmtree(dest_audio)
+                shutil.rmtree(dest_dir)
         else:
-            dest_audio.unlink()
+            dest_dir.unlink()
 
     if not copy_files and os.name == "nt":
         # NTFS directory junction: zero extra disk space, transparent to zip/Kaggle CLI
         subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(dest_audio), str(AUDIO_SRC)],
+            ["cmd", "/c", "mklink", "/J", str(dest_dir), str(src_dir)],
             check=True,
             stdout=subprocess.DEVNULL,
         )
     elif not copy_files:
-        os.symlink(AUDIO_SRC, dest_audio, target_is_directory=True)
+        os.symlink(src_dir, dest_dir, target_is_directory=True)
     else:
-        shutil.copytree(AUDIO_SRC, dest_audio)
+        shutil.copytree(src_dir, dest_dir)
 
 
 def write_dataset_metadata(username: str, slug: str, title: str) -> None:
@@ -99,14 +101,15 @@ def write_dataset_metadata(username: str, slug: str, title: str) -> None:
         "title": title,
         "id": f"{username}/{slug}",
         "licenses": [{"name": "CC0-1.0"}],
-        "subtitle": "10-Genre Audio Dataset (2,000 WAV tracks, 16 kHz) for Music_CoTMix",
+        "subtitle": "10-Genre Music Audio + ESC-50 Noise Corpus for Music_CoTMix",
         "description": (
-            "Audio dataset of 2,000 30-second WAV tracks across 10 music genres "
-            "(blues, classical, country, disco, hiphop, jazz, metal, pop, reggae, rock) "
-            "with zero-leakage split metadata (`metadata.csv`) for EDA visualization and "
-            "Cross-Environment Music Genre Recognition (Music_CoTMix)."
+            "Complete audio dataset for Cross-Environment Music Genre Recognition (Music_CoTMix): "
+            "(1) 2,000 30-second WAV tracks across 10 music genres (blues, classical, country, disco, "
+            "hiphop, jazz, metal, pop, reggae, rock) with zero-leakage split metadata (`metadata.csv`), and "
+            "(2) ESC-50 real-world environmental noise corpus (`esc50_audio/` + `esc50.csv`, 2,000 5-second WAV clips "
+            "across 50 environmental sound classes) for acoustic domain-shift evaluation."
         ),
-        "keywords": ["audio", "music", "music-genre-classification", "deep-learning", "eda"],
+        "keywords": ["audio", "music"],
     }
     (BUNDLE_DIR / "dataset-metadata.json").write_text(
         json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -155,13 +158,23 @@ def main() -> int:
 
     BUNDLE_DIR.mkdir(parents=True, exist_ok=True)
     n_rows = build_metadata_csv(BUNDLE_DIR / "metadata.csv")
-    link_or_copy_audio(BUNDLE_DIR / "audio", copy_files=args.copy)
+    link_or_copy_dir(AUDIO_SRC, BUNDLE_DIR / "audio", copy_files=args.copy)
+
+    if ESC50_AUDIO_SRC.is_dir():
+        link_or_copy_dir(ESC50_AUDIO_SRC, BUNDLE_DIR / "esc50_audio", copy_files=args.copy)
+    if ESC50_META_SRC.is_file():
+        shutil.copy2(ESC50_META_SRC, BUNDLE_DIR / "esc50.csv")
+
     write_dataset_metadata(args.username, args.slug, args.title)
     kernel_dir = prepare_kernel_bundle(args.username, args.slug, args.kernel_slug)
 
     print(f"[OK] Prepared Kaggle dataset bundle at: {BUNDLE_DIR}")
-    print(f"     - metadata.csv: {n_rows} tracks")
+    print(f"     - metadata.csv: {n_rows} music tracks")
     print(f"     - audio/: linked from {AUDIO_SRC}")
+    if ESC50_AUDIO_SRC.is_dir():
+        print(f"     - esc50_audio/: linked from {ESC50_AUDIO_SRC}")
+    if ESC50_META_SRC.is_file():
+        print(f"     - esc50.csv: copied from {ESC50_META_SRC}")
     print(f"     - dataset-metadata.json: {args.username}/{args.slug}")
     print(f"     - kernel bundle: {kernel_dir}")
     return 0
