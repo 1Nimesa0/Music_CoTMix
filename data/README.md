@@ -11,12 +11,13 @@ To keep the GitHub repository lightweight and fast to clone, the full raw audio 
 
 The full 10-genre audio dataset (`audio/` + `metadata.csv`) and the accompanying EDA notebook (`notebooks/Music_Genre_EDA_and_Visualization.ipynb`) are hosted on Kaggle:
 
-- **Kaggle Dataset:** `<LINK_DATA_KAGGLE>` *(update after publishing)*
+- **Kaggle Dataset:** [https://www.kaggle.com/datasets/nimesa12/music-genre-recognition-10-genres](https://www.kaggle.com/datasets/nimesa12/music-genre-recognition-10-genres)
+- **Kaggle EDA Notebook:** [https://www.kaggle.com/code/nimesa12/music-genre-eda-and-visualization](https://www.kaggle.com/code/nimesa12/music-genre-eda-and-visualization)
 
 ### Option 1: Using Kaggle CLI
 ```bash
 pip install kaggle
-kaggle datasets download -d <kaggle-username>/<dataset-slug> -p data/ --unzip
+kaggle datasets download -d nimesa12/music-genre-recognition-10-genres -p data/ --unzip
 ```
 Ensure the extracted genre folders (`blues/`, `classical/`, ..., `rock/`) are placed under `data/audio/`.
 

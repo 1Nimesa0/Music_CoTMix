@@ -27,6 +27,7 @@ MANIFEST_PATH = ROOT / "data" / "MusicGenre" / "manifest.csv"
 AUDIO_SRC = ROOT / "data" / "audio"
 NOTEBOOK_SRC = ROOT / "notebooks" / "Music_Genre_EDA_and_Visualization.ipynb"
 BUNDLE_DIR = ROOT / "kaggle_bundle"
+KERNEL_BUNDLE_DIR = ROOT / "kaggle_bundle_kernel"
 
 
 def build_metadata_csv(dest_csv: Path) -> int:
@@ -98,7 +99,7 @@ def write_dataset_metadata(username: str, slug: str, title: str) -> None:
         "title": title,
         "id": f"{username}/{slug}",
         "licenses": [{"name": "CC0-1.0"}],
-        "subtitle": "10-Genre Audio Dataset (2,000 WAV tracks, 16 kHz) for Cross-Environment Music Genre Recognition (Music_CoTMix)",
+        "subtitle": "10-Genre Audio Dataset (2,000 WAV tracks, 16 kHz) for Music_CoTMix",
         "description": (
             "Audio dataset of 2,000 30-second WAV tracks across 10 music genres "
             "(blues, classical, country, disco, hiphop, jazz, metal, pop, reggae, rock) "
@@ -113,7 +114,7 @@ def write_dataset_metadata(username: str, slug: str, title: str) -> None:
 
 
 def prepare_kernel_bundle(username: str, dataset_slug: str, kernel_slug: str) -> Path:
-    kernel_dir = BUNDLE_DIR / "kernel"
+    kernel_dir = KERNEL_BUNDLE_DIR
     kernel_dir.mkdir(parents=True, exist_ok=True)
     nb_dest = kernel_dir / NOTEBOOK_SRC.name
     shutil.copy2(NOTEBOOK_SRC, nb_dest)

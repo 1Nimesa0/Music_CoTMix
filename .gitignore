@@ -30,6 +30,7 @@ data/audio/
 data/esc50/
 data/MusicGenre/*.pt
 kaggle_bundle/
+kaggle_bundle_kernel/
 
 # Local tools, large pretrained caches & legacy TorchScript artifacts
 tools/

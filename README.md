@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | **GitHub Repository** | Source code, ONNX Runtime serving, CI/CD & 95 automated tests | [github.com/1Nimesa0/Music_CoTMix](https://github.com/1Nimesa0/Music_CoTMix) |
 | **Live Product Demo** | Deployed Web UI & REST API (Render Free) | *[To be updated]* |
-| **Dataset & EDA (Kaggle)** | Full 10-genre audio dataset (2,000 WAV tracks) & EDA notebook | *[To be updated]* |
+| **Dataset & EDA (Kaggle)** | Full 10-genre audio dataset (2,000 WAV tracks) & EDA notebook | [Kaggle Dataset](https://www.kaggle.com/datasets/nimesa12/music-genre-recognition-10-genres) · [EDA Notebook](https://www.kaggle.com/code/nimesa12/music-genre-eda-and-visualization) |
 | **UI/UX & System Design** | Interface design & architecture specifications | *[To be updated]* |
 
 ---
