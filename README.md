@@ -21,41 +21,85 @@
 
 ## 1. Project Overview
 
-**Music_CoTMix** là hệ thống nhận dạng tự động **10 thể loại âm nhạc** (`blues`, `classical`, `country`, `disco`, `hiphop`, `jazz`, `metal`, `pop`, `reggae`, `rock`) từ bản ghi âm có nhiễu môi trường thực tế (quán cà phê, đường phố, khoang xe, hội trường vang dội), phục vụ người dùng cuối qua trình duyệt web và các ứng dụng tích hợp qua REST API. Hệ thống giải quyết bài toán **dịch chuyển miền âm học (acoustic domain shift)** bằng phương pháp thích ứng miền không giám sát **CoTMix 2D Temporal Mixup** trên phổ Log-Mel, đồng thời xuất mô hình tối ưu sang **ONNX Runtime** để chạy ổn định trong giới hạn 512 MB RAM của hạ tầng Render Free.
+**Music_CoTMix** is an end-to-end **Cross-Environment Music Genre Recognition** system that classifies **10 music genres** (`blues`, `classical`, `country`, `disco`, `hiphop`, `jazz`, `metal`, `pop`, `reggae`, `rock`) from audio recorded under real-world acoustic noise (cafés, streets, car cabins, reverberant halls). It addresses **acoustic domain shift** (Clean Studio → Noisy Real-World) by adapting **CoTMix** (*Contrastive Domain Adaptation via Temporal Mixup*, Eldele et al., IEEE TAI 2024) from 1D sensor time series to **2D Log-Mel spectrograms**, and exports the Pareto-optimal model to **ONNX Runtime CPU** to run reliably within the **512 MB RAM** budget of Render Free.
 
-**Phạm vi phiên bản `v2.0.0`:**
-- Chuẩn hóa và kiểm toán dữ liệu chống rò rỉ (loại 328 tệp trùng MD5, chia tách theo bài hát 35/35/15/15, bổ sung tập kiểm thử nhiễu thật ESC-50).
-- Khảo sát và so sánh định lượng 6 kiến trúc âm thanh chuyên dụng (`AudioCNN`, `CRNN`, `ShortChunkResNet`, `EfficientAT`, `PANNsCNN14`, `ASTBackbone`) cùng mốc đối chứng `DinoV3`, chọn mô hình tối ưu biên Pareto (`AudioCNN`, 4,06 MB ONNX) cho triển khai sản xuất.
-- Dịch vụ suy luận trực tuyến tách biệt huấn luyện (**FastAPI + ONNX Runtime CPU**, không phụ thuộc PyTorch lúc phục vụ) kèm giao diện Web HTML5 hỗ trợ tải tệp, ghi âm micro, giải thích đặc trưng âm học (XAI: MFCC, Delta MFCC, Chroma, Spectral Centroid) và cổng quyết định có con người rà soát (`OK` / `UNCERTAIN` / `FALLBACK`).
-- Kiểm thử tự động 95 ca (10 bộ hệ thống AI + 10 kịch bản tấn công bảo mật Red-Team), kiểm thử chịu tải `k6` và đóng gói Docker / CI-CD / Render Blueprint.
+**Highlights of `v2.0.0`:**
+- **Zero-Leakage Audio Dataset Pipeline:** Audited 2,000 WAV tracks, removed 328 exact MD5 duplicates (1,672 unique tracks), enforced strict track-level splits (`35% Clean Src / 35% Noisy Trg / 15% Val / 15% Test`), and evaluated against real environmental noise from **ESC-50**.
+- **6 Audio Backbones + Vision Baseline:** Benchmarked `AudioCNN`, `CRNN`, `ShortChunkResNet`, `EfficientAT`, `PANNsCNN14`, `ASTBackbone`, and `DinoV3` across 59 GPU runs, selecting `AudioCNN` (`4.06 MB` ONNX) as the Pareto-optimal production model for Render Free.
+- **Decoupled Production Serving:** Lightweight **FastAPI + ONNX Runtime CPU** backend (no PyTorch dependency at serving time), HTML5 Web UI (file upload, live microphone PCM WAV recording, 10 built-in demo samples), acoustic **XAI** explainability (MFCC, Delta MFCC, Chroma, Spectral Centroid), and a 3-tier Human-in-the-Loop Decision Gate (`OK` / `UNCERTAIN` / `FALLBACK`).
+- **Verification & MLOps:** 95 automated tests (10 AI/API test suites + 10 Red-Team security attack suites), Grafana `k6` load testing, Docker containerization, GitHub Actions CI, and Render Blueprint deployment.
 
 ---
 
-## 2. System Overview
+## 2. Modifications vs. Original CoTMix & Parameter Configuration
 
-Hệ thống được tách biệt hoàn toàn giữa **tuyến huấn luyện ngoại tuyến (Offline Training trên GPU)** và **tuyến phục vụ trực tuyến (Online Serving bằng ONNX Runtime CPU)** nhằm loại bỏ nghẽn tài nguyên khi triển khai:
+This project adapts the original **CoTMix** framework ([Eldele et al., IEEE TAI 2024](https://doi.org/10.1109/TAI.2023.3293473)) — originally designed for **1D multivariate wearable/biomedical time series** (`HAR`, `EEG`, `WISDM`, `HHAR`) — to **2D audio spectrograms** and production serving.
+
+### 2.1. Architectural & Algorithmic Changes vs. Original CoTMix
+
+| Dimension | Original CoTMix (`Eldele et al., 2024`) | Music_CoTMix (`v2.0.0`, Ours) | Rationale |
+| :--- | :--- | :--- | :--- |
+| **Input Modality** | 1D time-series signals `(B, C, T)` (`HAR`, `EEG`, `WISDM`, `HHAR`) | 2D audio spectrograms `(B, 1, F, T)` via unified per-backbone frontends (`models/frontends.py`: Log-Mel `128×256`, `64×820`, `128×820`, or Fbank `128×1024`) | Preserves harmonic & timbral structure required for music genre recognition |
+| **Temporal Mixup Geometry** | 1D circular shift (`torch.roll`) across raw time steps | **Spectrogram-Aware 2D Temporal Mixup** strictly along the time axis (`dim=-1`, window `[-h, +h)` where `h = temporal_shift // 2`); optional `mix_axis="freq"` switch for ablation | Shifting along time mixes temporal dynamics without distorting harmonic pitch bins on the frequency axis |
+| **Target Entropy Loss** | Unconditional `ConditionalEntropyLoss` applied to all target samples | **`ConfidenceGatedEntropyLoss(threshold=0.60)`** (`models/loss.py`), configurable via `--disable_gating` | Prevents error amplification when target audio is heavily corrupted by low-SNR noise |
+| **Feature Backbones** | Single lightweight 1D CNN encoder | **6 dedicated 2D audio backbones** (`AudioCNN`, `CRNN`, `ShortChunkResNet`, `EfficientAT`, `PANNsCNN14`, `ASTBackbone`) + `DinoV3` vision control (`models/models.py`) | Enables systematic Pareto comparison across accuracy, model size, and CPU latency |
+| **Optimizer & Precision** | `Adam` (`lr=1e-3`, `wd=1e-4`), FP32 | **`AdamW`** with **per-backbone LR/weight-decay/batch/epoch presets** (`BACKBONE_HPARAMS`) + **CUDA AMP (FP16)** (`torch.amp.autocast` & `GradScaler`) | Stabilizes fine-tuning of large pretrained audio transformers (`AST`, `CNN14`) within 8 GB VRAM |
+| **Training Modes & Ablations** | Standard CoTMix adaptation only | Built-in switches in `algorithms.py`: `no_adapt` (Source-Only), `target_supervised` (Upper Bound), `disable_gating`, `drop_loss ∈ {supcon, ntxent, entropy}`, `mix_axis ∈ {time, freq}` | Supports reproducible ablation studies (Groups B1–B4) from a single unified trainer |
+| **Evaluation & Leakage Control** | Pre-split sensor datasets | MD5 deduplication (328 duplicates removed), track-level split (`35/35/15/15`), synthetic acoustic simulator (colored noise, Schroeder RIR, mic filter) + real **ESC-50** noise test set | Guarantees 0% track leakage and validates real-world acoustic generalization |
+| **Deployment & Safety** | Research training scripts only | Decoupled **ONNX Runtime CPU** serving (`export.py`, parity `< 4.52e-6`), FastAPI + Web UI, XAI features, 3-tier Confidence Gate, 95 Pytest & Red-Team tests | Production-ready within 512 MB RAM (Render Free), saving **5.6× RAM** vs. PyTorch CPU |
+
+### 2.2. CoTMix Hyperparameter Comparison (`configs/hparams.py`)
+
+| Parameter | Original `HAR` | Original `EEG` | Original `WISDM` / `HHAR` | **Music_CoTMix (`MusicGenre`)** | Purpose / Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| `mix_ratio` | `0.90` | `0.79` | `0.72` / `0.52` | **`0.80`** | Preserves 80% dominant spectrogram + 20% temporally shifted cross-domain view |
+| `temporal_shift` | `14` | `300` | `14` | **`16`** | 16 Mel frames (`h = 8` → `±8` frames ≈ `±0.25s`, total window `~0.51s` at `16 kHz`, `hop=512`) |
+| `src_cls_weight` | `0.78` | `0.96` | `0.98` / `0.80` | **`1.00`** | Anchors supervised 10-genre classification on clean studio source audio |
+| `src_supCon_weight` | `0.10` | `0.10` | `0.10` | **`0.15`** | Strengthened supervised contrastive alignment (`SupConLoss`, `τ = 0.2`) across source-dominant mixups |
+| `trg_cont_weight` | `0.10` | `0.10` | `0.10` | **`0.15`** | Strengthened target-dominant contrastive alignment (`NTXentLoss`, `τ = 0.2`, cosine similarity) |
+| `trg_entropy_weight` | `0.05` | `0.05` | `0.05` | **`0.05`** | Weight on target entropy minimization |
+| `entropy_threshold` | *N/A* | *N/A* | *N/A* | **`0.60`** | **New:** Confidence gate threshold — only target samples with `max(p) >= 0.60` contribute to entropy loss |
+| `optimizer` | `Adam` | `Adam` | `Adam` | **`AdamW`** | Decoupled weight decay for CNN & Transformer audio backbones |
+
+### 2.3. Per-Backbone Training Configuration (`BACKBONE_HPARAMS` in `configs/hparams.py`)
+
+| Backbone | Frontend Input | Pretrained Weights | Learning Rate | Weight Decay | Batch Size | Epochs |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: |
+| **`AudioCNN`** *(Production)* | Log-Mel `128×256` | No (from scratch) | `1e-3` | `1e-4` | `32` | `30` |
+| **`CRNN`** *(BiGRU)* | Log-Mel `128×256` | No (from scratch) | `1e-3` | `1e-4` | `32` | `30` |
+| **`ShortChunkResNet`** | Log-Mel `128×256` | No (from scratch) | `5e-4` | `1e-4` | `16` | `30` |
+| **`EfficientAT`** *(MobileNetV3)* | Log-Mel `128×820` | Yes (MobileNetV3) | `3e-4` | `1e-2` | `16` | `25` |
+| **`PANNsCNN14`** | Log-Mel `64×820` | Yes (AudioSet-16k) | `1e-4` | `1e-4` | `16` | `15` |
+| **`ASTBackbone`** | Fbank `128×1024` | Yes (AudioSet AST) | `3e-5` | `1e-2` | `8` | `12` |
+| *`DinoV3` (Vision Control)* | Log-Mel `128×256` | No (ViT-Small) | `5e-5` | `1e-2` | `16` | `20` |
+
+---
+
+## 3. System Architecture & Repository Structure
+
+The architecture strictly decouples **Offline GPU Training** from **Online ONNX Runtime CPU Serving**:
 
 ```text
 [1. OFFLINE TRAINING — Local GPU Workstation]
-  data/audio/ (2.000 WAV -> lọc 328 trùng MD5 -> 1.672 bài duy nhất)
+  Kaggle Dataset (2,000 WAV -> 328 MD5 duplicates removed -> 1,672 unique tracks)
         │
-        ▼ (Chia theo bài hát: 35% Clean Src | 35% Noisy Trg | 15% Val | 15% Test + ESC-50)
-  CoTMix 2D Temporal Mixup + Confidence-Gated Entropy (PyTorch + CUDA)
+        ▼ (Zero-leakage track split: 35% Clean Src | 35% Noisy Trg | 15% Val | 15% Test + ESC-50)
+  CoTMix 2D Temporal Mixup + Confidence-Gated Entropy (PyTorch + CUDA AMP)
         │
-        ▼ (export.py: xuất ONNX opset 14, kiểm chứng sai số tối đa 4.52e-6 < 1e-4)
+        ▼ (export.py: ONNX opset 14, verified max_abs_diff = 4.52e-6 < 1e-4)
   models/checkpoints/music_cotmix_prod.onnx (4.06 MB) + .meta.json
 
-                         │ (Nạp một lần lúc khởi động — Decoupled Serving)
+                         │ (Loaded once at startup — Decoupled Serving)
                          ▼
 
-[2. ONLINE SERVING — Local Server / Docker / Render Free 512 MB RAM]
+[2. ONLINE SERVING — Local Server / Docker / Render Free (512 MB RAM)]
   User (Web UI / REST API)
         │  POST /predict (WAV, MP3, OGG, FLAC, M4A, WEBM)
         ▼
-  FastAPI + Uvicorn (app/main.py — threadpool non-blocking)
+  FastAPI + Uvicorn (app/main.py — non-blocking threadpool)
         │
         ▼
-  Audio Preprocessor + XAI (app/service.py — NumPy/SciPy/Librosa STFT -> Log-Mel [1,1,128,256])
+  Audio Preprocessor + XAI (app/service.py — Librosa/SciPy STFT -> Log-Mel [1,1,128,256])
         │
         ▼
   ONNX Runtime CPU Session (p95 = 22.06 ms, standalone RAM = 91.8 MB)
@@ -64,341 +108,204 @@ Hệ thống được tách biệt hoàn toàn giữa **tuyến huấn luyện n
   Decision Gate (OK >= 0.80 | UNCERTAIN 0.60–0.80 | FALLBACK < 0.60) ──► JSON + Web UI
 ```
 
-### Phân rã thành phần & Vị trí thực thi
-
-| Thành phần | Công nghệ chính | Vị trí chạy | Vai trò |
-| :--- | :--- | :--- | :--- |
-| **Web UI** | HTML5, TailwindCSS, JS | Trình duyệt Client | Tải tệp, ghi âm PCM WAV, hiển thị Top-3, XAI và trạng thái tin cậy. |
-| **Backend API** | FastAPI, Uvicorn | Server (`:8000`) | Định tuyến `/health`, `/predict`, `/samples/{genre}`, kiểm tra đầu vào. |
-| **Inference Engine** | ONNX Runtime CPU, Librosa, SciPy | Server (trong RAM) | Tiền xử lý Log-Mel, suy luận ONNX và trích đặc trưng XAI trong `< 25 ms`. |
-| **Model Artifact** | ONNX (`.onnx` + `.meta.json`) | `models/checkpoints/` | Trọng số đóng băng (`4.06 MB`) kèm siêu dữ liệu frontend và danh sách 10 lớp. |
-| **Training Pipeline** | PyTorch 2.6, CUDA 12.4, `timm`, `transformers` | Máy trạm GPU (Offline) | Huấn luyện 6 backbone âm thanh, CoTMix, ablation và xuất ONNX. |
-
-### Cấu trúc thư mục chính
+### Directory Structure
 
 ```text
 Music_CoTMix/
+├── .github/workflows/ci.yml         # GitHub Actions CI: Flake8 lint + 95 Pytest cases
 ├── app/
-│   ├── main.py                      # FastAPI endpoints & Web UI
-│   └── service.py                   # ONNX Runtime inference engine & XAI (không phụ thuộc PyTorch)
-├── configs/                         # Cấu hình siêu tham số & mô hình (hparams.py, data_model_configs.py)
+│   ├── main.py                      # FastAPI endpoints & HTML5 Web UI
+│   └── service.py                   # ONNX Runtime CPU inference engine & XAI (zero PyTorch dep)
+├── configs/
+│   ├── data_model_configs.py        # Dataset & spectrogram dimensions
+│   ├── hparams.py                   # CoTMix & per-backbone hyperparameters (BACKBONE_HPARAMS)
+│   └── sweep_params.py              # Hyperparameter sweep definitions
 ├── models/
-│   ├── frontends.py                 # Frontend Log-Mel / Fbank thống nhất theo từng backbone
-│   ├── models.py                    # 6 backbone âm thanh (AudioCNN..AST) + DinoV3 đối chứng
+│   ├── frontends.py                 # Unified Log-Mel / Fbank frontends per backbone
+│   ├── models.py                    # 6 audio backbones (AudioCNN..AST) + DinoV3 control
 │   ├── loss.py                      # SupConLoss, NTXentLoss, ConfidenceGatedEntropyLoss
 │   └── checkpoints/
-│       ├── music_cotmix_prod.onnx   # Mô hình ONNX sản xuất (4.06 MB)
+│       ├── music_cotmix_prod.onnx   # Production ONNX artifact (4.06 MB)
 │       └── music_cotmix_prod.meta.json
 ├── data/
-│   ├── README.md                    # Hướng dẫn tải đầy đủ 2.000 tệp WAV từ Kaggle
-│   ├── prepare_music_dataset.py     # Lọc trùng MD5, chia tập theo bài hát & tạo ESC-50/SNR
-│   ├── augment_environment.py       # Mô phỏng nhiễu màu, RIR Schroeder, SNR & lọc micro
-│   ├── MusicGenre/manifest.csv      # Bảng phân chia 0% rò rỉ (không lưu file .pt trên Git)
-│   └── demo_samples/                # 10 tệp WAV mẫu (~9 MB, 1 bài/thể loại) cho Docker/UI/CI
+│   ├── README.md                    # Instructions to download the full 2,000-track dataset from Kaggle
+│   ├── prepare_music_dataset.py     # MD5 deduplication, track-level splits & ESC-50/SNR evaluation sets
+│   ├── augment_environment.py       # Colored noise, Schroeder RIR reverb, SNR & microphone filter
+│   ├── MusicGenre/manifest.csv      # Zero-leakage split manifest (raw .wav & .pt excluded from Git)
+│   └── demo_samples/                # 10 bundled WAV samples (~9 MB, 1/genre) for Web UI, Docker & CI
 ├── notebooks/
-│   └── Music_Genre_EDA_and_Visualization.ipynb  # Notebook EDA & trực quan hóa âm thanh trên Kaggle
-├── experiments/                     # Script EDA, benchmark 59 lượt GPU & đo hiệu năng suy luận
-├── scripts/                         # Script vận hành: load_test_k6.js, prepare_kaggle_bundle.py, .bat
-├── tests/                           # 10 bộ kiểm thử AI/API + 10 kịch bản tấn công (tests/attacks/)
-├── docs/assets/                     # Ảnh minh họa hiển thị trên README
+│   └── Music_Genre_EDA_and_Visualization.ipynb  # Kaggle EDA & audio signal visualization notebook
+├── experiments/                     # EDA scripts, 59-run GPU benchmark & CPU latency benchmark
+├── scripts/                         # Ops utilities: load_test_k6.js, prepare_kaggle_bundle.py, .bat
+├── tests/                           # 10 AI/API test suites + 10 Red-Team security tests (tests/attacks/)
+├── docs/assets/                     # README visual assets
 ├── algorithms.py, dataloader.py, trainer.py, main.py, export.py, utils.py
-├── requirements.txt                 # Phụ thuộc phục vụ sản xuất tinh gọn (ONNX Runtime, không có Torch)
-├── requirements-train.txt           # Phụ thuộc huấn luyện GPU đầy đủ (tùy chọn)
+├── requirements.txt                 # Lean production serving dependencies (ONNX Runtime, no PyTorch)
+├── requirements-train.txt           # Full GPU training & export dependencies (optional)
 └── Dockerfile, docker-compose.yml, render.yaml, .env.example
 ```
 
 ---
 
-## 3. Environment Requirements
+## 4. Environment Requirements & Quick Setup
 
-| Hạng mục | Phiên bản / Yêu cầu cụ thể | Ghi chú |
+| Component | Requirement | Notes |
 | :--- | :--- | :--- |
-| **Hệ điều hành** | Windows 10/11 (64-bit) hoặc Ubuntu 22.04 LTS | Đã kiểm thử thực tế trên Windows PowerShell và Linux CI (Ubuntu). |
-| **Python** | `3.11.x` (khuyến nghị cho Docker/Render) hoặc `3.13.x` | Đã kiểm chứng trên Python `3.11.9` (Render/CI) và `3.13.3` (Windows). |
-| **Serving Runtime** | `onnxruntime >= 1.18.0`, `fastapi >= 0.100.0`, `librosa >= 0.10.0` | Không cần cài PyTorch hoặc GPU để chạy dịch vụ web/API. |
-| **Thư viện hệ thống** | `libsndfile1`, `ffmpeg` (Linux/Docker) | Giải mã đa định dạng âm thanh (`wav`, `mp3`, `ogg`, `flac`, `m4a`, `webm`). |
-| **Model Artifact** | `models/checkpoints/music_cotmix_prod.onnx` (`4.06 MB`) | Đi kèm `models/checkpoints/music_cotmix_prod.meta.json` (đã có sẵn trong repo). |
-| **Phần cứng (Phục vụ)** | CPU 2–4 nhân, RAM >= 512 MB | Tương thích Render Free (RAM thực tế ~223–231 MB khi chạy full FastAPI). |
-| **Phần cứng (Huấn luyện)** | NVIDIA GPU >= 8 GB VRAM, RAM 16 GB *(tùy chọn)* | Chỉ cần khi chạy lại chuỗi huấn luyện/ablation (`requirements-train.txt`). |
+| **OS** | Windows 10/11 (64-bit) or Ubuntu 22.04 LTS | Verified on Windows PowerShell and Ubuntu CI |
+| **Python** | `3.11.x` (recommended for Docker/Render) or `3.13.x` | Verified on Python `3.11.9` and `3.13.3` |
+| **Serving Runtime** | `onnxruntime >= 1.18.0`, `fastapi >= 0.100.0`, `librosa >= 0.10.0` | No PyTorch or GPU required for serving |
+| **System Libraries** | `libsndfile1`, `ffmpeg` (Linux/Docker) | Multi-format decoding (`wav`, `mp3`, `ogg`, `flac`, `m4a`, `webm`) |
+| **Serving Hardware** | 2–4 CPU cores, >= 512 MB RAM | Render Free compatible (~223–231 MB RSS with full FastAPI) |
+| **Training Hardware** | NVIDIA GPU >= 8 GB VRAM, 16 GB RAM *(optional)* | Only needed for re-running offline GPU training (`requirements-train.txt`) |
 
----
-
-## 4. Setup
-
-Mọi lệnh dưới đây được thực thi tại thư mục gốc của repository (`Music_CoTMix/`).
-
-### Bước 1: Clone repository
+### Step 1: Clone & Create Virtual Environment
 ```bash
 git clone https://github.com/1Nimesa0/Music_CoTMix.git
 cd Music_CoTMix
-```
-
-### Bước 2: Tạo và kích hoạt môi trường ảo
-- **Windows (PowerShell):**
-```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
 ```
-- **Linux / macOS (Bash):**
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-```
-*Kiểm tra kỳ vọng:* Dấu nhắc dòng lệnh hiển thị tiền tố `(.venv)`.
+- **Windows (PowerShell):** `.\.venv\Scripts\Activate.ps1`
+- **Linux / macOS:** `source .venv/bin/activate`
 
-### Bước 3: Cài đặt thư viện phục vụ sản xuất (ONNX Runtime tinh gọn)
+### Step 2: Install Production Dependencies
 ```bash
 pip install --upgrade pip
 pip install -r requirements.txt
-```
-*(Tùy chọn — chỉ cài nếu cần chạy lại huấn luyện GPU hoặc xuất ONNX)*:
-```bash
-pip install -r requirements-train.txt
+# Optional — only if you want to run GPU training or ONNX export:
+# pip install -r requirements-train.txt
 ```
 
-### Bước 4: Tạo tệp cấu hình môi trường và kiểm tra tệp mô hình
-- **Windows (PowerShell):**
-```powershell
-Copy-Item .env.example .env
-Test-Path models\checkpoints\music_cotmix_prod.onnx
-```
-- **Linux / macOS (Bash):**
+### Step 3: Configure Environment
 ```bash
-cp .env.example .env
-ls -lh models/checkpoints/music_cotmix_prod.onnx
+cp .env.example .env   # On Windows PowerShell: Copy-Item .env.example .env
 ```
-*Kết quả kỳ vọng:* Tệp `models/checkpoints/music_cotmix_prod.onnx` tồn tại với dung lượng `4.06 MB`.
+*(Never commit `.env` or API secrets to Git.)*
 
 ---
 
-## 5. Run & Verify
+## 5. Run, Test & Deploy
 
-### 5.1. Khởi chạy dịch vụ cục bộ (Local Server)
-Chạy tại thư mục gốc `Music_CoTMix/`:
+### 5.1. Start Local Inference Server
 ```bash
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
-*Expected output:*
-```text
-[Inference Engine] Loaded ONNX model 'models/checkpoints/music_cotmix_prod.onnx' (cotmix-audiocnn-onnx-v2.0.0) on CPU.
-[API Startup] Loaded cotmix-audiocnn-onnx-v2.0.0 with backbone 'audiocnn' on cpu.
-INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
-```
-
-### 5.2. Kiểm tra sức khỏe hệ thống (Health Check)
-Mở terminal thứ hai và chạy:
+Open **`http://127.0.0.1:8000`** for the interactive Web UI, or verify via `GET /health`:
 ```bash
 curl http://127.0.0.1:8000/health
 ```
-*Expected JSON response (`200 OK`):*
-```json
-{
-  "status": "ok",
-  "model_version": "cotmix-audiocnn-onnx-v2.0.0",
-  "backbone": "audiocnn",
-  "device": "cpu",
-  "ram_usage_mb": 223.2,
-  "render_optimized": true,
-  "classes": [
-    "blues", "classical", "country", "disco", "hiphop",
-    "jazz", "metal", "pop", "reggae", "rock"
-  ]
-}
-```
-Mở trình duyệt tại **`http://127.0.0.1:8000`** để trải nghiệm giao diện Web UI:
 
-![Giao diện Web UI chạy trên ONNX Runtime](docs/assets/visual_05_web_ui_dashboard.png)
+![Web UI running on ONNX Runtime CPU](docs/assets/visual_05_web_ui_dashboard.png)
 
-### 5.3. Chạy bộ kiểm thử tự động (95 ca AI + Bảo mật Red-Team)
+### 5.2. Run Automated Test Suite (95 AI + Red-Team Security Tests)
 ```bash
 pip install pytest httpx
 python -m pytest tests/ -v
 ```
-*Expected output:*
-```text
-====================== 95 passed in ~24s =======================
-```
+*Expected output:* `95 passed` (automatically uses `data/demo_samples/` when the full Kaggle audio folder `data/audio/` is not present).
 
-### 5.4. Chạy bằng Docker hoặc Deploy lên Render Free
-- **Docker cục bộ** (chỉ đóng gói 10 tệp mẫu ~9 MB trong `data/demo_samples/`, không copy 1,9 GB kho âm thanh gốc):
+### 5.3. Docker & Render Free Deployment
 ```bash
 docker build -t music-cotmix:v2-onnx .
 docker run -d -p 8000:8000 --name music-cotmix music-cotmix:v2-onnx
 curl http://localhost:8000/health
 ```
-- **Render.com (Free Tier — 512 MB RAM):** Kết nối repository lên Render và chọn **New + Blueprint**; Render tự đọc `render.yaml` (`requirements.txt` tinh gọn, `MODEL_PATH=models/checkpoints/music_cotmix_prod.onnx`, `/health`).
+- **Render.com (Free Tier — 512 MB RAM):** Connect the repository and select **New + Blueprint**; Render automatically reads [`render.yaml`](render.yaml).
 
 ---
 
-## 6. Configuration (`.env`)
+## 6. Runtime Configuration (`.env`)
 
-Tạo tệp `.env` từ mẫu `.env.example` (lưu ý: **luôn commit `.env.example`**, **tuyệt đối không commit `.env`** hay bất kỳ khóa bí mật thật nào lên Git).
-
-```env
-HOST=0.0.0.0
-PORT=8000
-DEBUG=False
-
-DEVICE=cpu
-BACKBONE=audiocnn
-MODEL_PATH=models/checkpoints/music_cotmix_prod.onnx
-ORT_THREADS=2
-
-CONFIDENCE_THRESHOLD=0.80
-UNCERTAIN_THRESHOLD=0.60
-
-SAMPLE_RATE=16000
-N_MELS=128
-N_FFT=2048
-HOP_LENGTH=512
-TIME_FRAMES=256
-```
-
-| Biến môi trường | Kiểu | Mặc định | Ý nghĩa |
+| Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `HOST` / `PORT` | String / Int | `0.0.0.0` / `8000` | Địa chỉ lắng nghe và cổng HTTP của Uvicorn. |
-| `DEVICE` | String | `cpu` | Thiết bị suy luận (`cpu` cho ONNX Runtime trên Render Free). |
-| `BACKBONE` | String | `audiocnn` | Định danh kiến trúc mô hình đang phục vụ. |
-| `MODEL_PATH` | Path | `models/checkpoints/music_cotmix_prod.onnx` | Đường dẫn tới tệp mô hình ONNX (tự nạp `.meta.json` đi kèm). |
-| `ORT_THREADS` | Int | `2` | Số luồng CPU nội bộ của ONNX Runtime (`intra_op_num_threads`). |
-| `CONFIDENCE_THRESHOLD` | Float | `0.80` | Ngưỡng xác suất tối thiểu để trả trạng thái `OK`. |
-| `UNCERTAIN_THRESHOLD` | Float | `0.60` | Ngưỡng tối thiểu cho `UNCERTAIN`; dưới ngưỡng này trả `FALLBACK`. |
-| `SAMPLE_RATE`, `N_MELS`, `N_FFT`, `HOP_LENGTH`, `TIME_FRAMES` | Int | `16000`, `128`, `2048`, `512`, `256` | Tham số trích phổ Log-Mel đồng bộ tuyệt đối giữa huấn luyện và suy luận. |
+| `HOST` / `PORT` | String / Int | `0.0.0.0` / `8000` | Uvicorn bind host and port |
+| `DEVICE` | String | `cpu` | Inference device (`cpu` for ONNX Runtime on Render Free) |
+| `BACKBONE` | String | `audiocnn` | Active model architecture identifier |
+| `MODEL_PATH` | Path | `models/checkpoints/music_cotmix_prod.onnx` | Path to ONNX model (auto-loads sibling `.meta.json`) |
+| `ORT_THREADS` | Int | `2` | ONNX Runtime `intra_op_num_threads` |
+| `CONFIDENCE_THRESHOLD` | Float | `0.80` | Minimum probability for `OK` status |
+| `UNCERTAIN_THRESHOLD` | Float | `0.60` | Minimum probability for `UNCERTAIN`; below this returns `FALLBACK` |
+| `SAMPLE_RATE`, `N_MELS`, `N_FFT`, `HOP_LENGTH`, `TIME_FRAMES` | Int | `16000`, `128`, `2048`, `512`, `256` | Log-Mel spectrogram parameters synchronized between training and serving |
 
 ---
 
-## 7. AI Model, Benchmarks & Limitations
+## 7. Benchmarks & Known Limitations
 
-### 7.1. Hồ sơ mô hình sản xuất
+### 7.1. Zero-Leakage Backbone Comparison (59 GPU Runs on RTX 4060 Laptop)
 
-| Thuộc tính | Giá trị thực tế |
-| :--- | :--- |
-| **Model Artifact** | `models/checkpoints/music_cotmix_prod.onnx` (`4.06 MB`) |
-| **Model Version** | `cotmix-audiocnn-onnx-v2.0.0` |
-| **Bài toán (Task)** | Phân lớp 10 thể loại âm nhạc xuyên môi trường (UDA: Clean Studio → Noisy Real-World) |
-| **Tập dữ liệu huấn luyện** | 1.672 bài hát duy nhất (sau khi loại 328 tệp trùng MD5), chia tách theo bài hát: 585 nguồn sạch / 585 đích nhiễu / 251 kiểm định / 251 kiểm thử (0% rò rỉ) + 2.000 bản ghi nhiễu thật ESC-50 |
-| **Đầu vào (Input)** | Tệp âm thanh (`wav`, `mp3`, `ogg`, `flac`, `m4a`, `webm`) → chuẩn hóa mono `16 kHz`, cắt đoạn trung tâm `8,192 s` (`131.072` mẫu) → Log-Mel `[1, 1, 128, 256]` |
-| **Đầu ra (Output)** | JSON gồm `status`, `predicted_genre`, `confidence`, `top_predictions` (Top-3), `all_predictions` (10 lớp), `explainability` (MFCC, Delta MFCC, Chroma, Spectral Centroid), `model_version`, `latency_ms` |
-| **Cổng quyết định (Thresholds)** | `confidence >= 0.80` → `OK`; `0.60 <= confidence < 0.80` → `UNCERTAIN` (cần người rà soát); `confidence < 0.60` → `FALLBACK` |
-| **Sai số xuất ONNX (Parity)** | `max_abs_diff = 4.52e-6` so với PyTorch (`< 1e-4`, PASS) |
-| **Hiệu năng CPU (ONNX vs PyTorch)** | ONNX: `p50 = 16.47 ms`, `p95 = 22.06 ms`, RAM độc lập `91.8 MB` (so với PyTorch CPU: `p95 = 35.10 ms`, RAM `515.4 MB` — tiết kiệm **5,6× RAM**) |
+All checkpoints were selected strictly on the noisy validation split with zero track leakage to Test:
 
-### 7.2. Bảng so sánh thực nghiệm 6 mô hình âm thanh & mốc đối chứng DINOv3 (Zero-Leakage)
-
-Toàn bộ kết quả dưới đây được chạy thực tế trên GPU NVIDIA GeForce RTX 4060 Laptop (59 lượt huấn luyện nhóm B1–B4, chọn checkpoint trên tập Validation, không rò rỉ tập Test):
-
-| Mô hình | Tham số | Ckpt (MB) | CPU p95 (ms) | Source-Only Noisy F1 | CoTMix Noisy F1 | CoTMix ESC-50 F1 | Đạt Render Free? |
+| Backbone | Params | Ckpt (MB) | CPU p95 (ms) | Source-Only Noisy F1 | CoTMix Noisy F1 | CoTMix ESC-50 F1 | Render Free? |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| **PANNsCNN14** *(AudioSet-16k)* | 79,7M | 304,2 | 202,3 | 32,92% | **33,98% ± 0,19%** | 34,52% | Không (>100 MB) |
-| **ASTBackbone** *(AudioSet)* | 86,2M | 329,0 | 1.151,0 | 30,43% | **31,75% ± 0,33%** | **34,73%** | Không (>100 MB, >1s) |
-| *DinoV3 (Đối chứng ảnh)* | 21,4M | 82,2 | 52,1 | — | 28,22% | 29,30% | Loại (Mô hình thị giác) |
-| **AudioCNN (Được chọn)** | **1,06M** | **4,59** *(4,06 ONNX)* | **29,96** *(22,06 ONNX)* | 19,18% | **22,96% ± 0,62%** | 25,45% | **Đạt (Pareto tối ưu)** |
-| **ShortChunkResNet** | 8,58M | 33,34 | 129,21 | 19,78% | 22,67% ± 1,24% | 25,99% | Đạt |
-| **EfficientAT** *(MobileNetV3)* | 4,21M | 16,47 | 31,64 | 19,23% | 22,03% ± 1,19% | 26,27% | Đạt |
-| **CRNN** *(BiGRU)* | 0,22M | 1,37 | 15,76 | 15,41% | 17,21% ± 0,97% | 21,16% | Đạt (F1 thấp hơn >2 pp) |
+| **PANNsCNN14** *(AudioSet-16k)* | 79.7M | 304.2 | 202.3 | 32.92% | **33.98% ± 0.19%** | 34.52% | No (>100 MB) |
+| **ASTBackbone** *(AudioSet)* | 86.2M | 329.0 | 1,151.0 | 30.43% | **31.75% ± 0.33%** | **34.73%** | No (>100 MB, >1s) |
+| *DinoV3 (Vision Control)* | 21.4M | 82.2 | 52.1 | — | 28.22% | 29.30% | Excluded (vision model) |
+| **AudioCNN (Selected)** | **1.06M** | **4.59** *(4.06 ONNX)* | **29.96** *(22.06 ONNX)* | 19.18% | **22.96% ± 0.62%** | 25.45% | **Yes (Pareto Optimal)** |
+| **ShortChunkResNet** | 8.58M | 33.34 | 129.21 | 19.78% | 22.67% ± 1.24% | 25.99% | Yes |
+| **EfficientAT** *(MobileNetV3)* | 4.21M | 16.47 | 31.64 | 19.23% | 22.03% ± 1.19% | 26.27% | Yes |
+| **CRNN** *(BiGRU)* | 0.22M | 1.37 | 15.76 | 15.41% | 17.21% ± 0.97% | 21.16% | Yes (lower F1) |
 
-### 7.3. Giới hạn đã biết (Known Limitations)
+- **ONNX vs. PyTorch CPU:** `max_abs_diff = 4.52e-6` (`< 1e-4`, PASS); ONNX Runtime achieves `p50 = 16.47 ms`, `p95 = 22.06 ms`, standalone RAM `91.8 MB` vs. PyTorch CPU `p95 = 35.10 ms`, RAM `515.4 MB` (**5.6× RAM reduction**).
 
-1. **Vùng nhiễu cực đoan (SNR ≤ −5 dB):** Khi công suất nhiễu nền lớn gấp hơn 3 lần tín hiệu nhạc, cấu trúc hài âm bị che lấp khiến mô hình suy giảm mạnh và chuyển về trạng thái `FALLBACK`.
-2. **Bản nhạc giao thoa đa thể loại:** Mô hình hiện phân lớp đơn nhãn (single-label Softmax), nên các bài hát kết hợp nhiều thể loại (ví dụ Jazz-Rock, Pop-Rap) thường phân tán xác suất và kích hoạt trạng thái `UNCERTAIN`.
-3. **Khoảng cách giữa mô hình nhẹ và mô hình tiền huấn luyện lớn:** `AudioCNN` tối ưu cho Render Free có khoảng cách ~11 điểm phần trăm so với `PANNsCNN14` tiền huấn luyện trên AudioSet; hướng nâng cấp tiếp theo là chưng cất tri thức (Knowledge Distillation) từ `PANNsCNN14` sang `AudioCNN` kết hợp lượng tử hóa INT8.
+### 7.2. Load Testing (`k6` — 10 VUs, 2 Minutes)
+```bash
+k6 run scripts/load_test_k6.js
+```
+| Metric | SLO Target | Observed (ONNX CPU) | Status |
+| :--- | :--- | :--- | :--- |
+| **Requests / Checks** | — | `1,746 requests` (`5,238 / 5,238 checks`) | **PASS** |
+| **Median Latency (`p50`)** | `< 500 ms` | **`147.72 ms`** | **PASS** |
+| **Tail Latency (`p95`)** | `< 1,500 ms` | **`427.81 ms`** | **PASS** |
+| **Error Rate (`http_req_failed`)** | `< 1.0%` | **`0.00%`** (`0 / 1,746`) | **PASS** |
+| **Throughput** | `> 60 req/min` | **`866 req/min`** (`14.43 req/s`) | **PASS** |
+
+### 7.3. Known Limitations
+1. **Extreme Noise Regimes (`SNR <= -5 dB`):** When background noise power exceeds music power by >3×, harmonic structures are masked and predictions degrade toward `FALLBACK`.
+2. **Cross-Genre Tracks:** Single-label Softmax classification distributes probability across genres for hybrid songs (e.g., Jazz-Rock, Pop-Rap), triggering `UNCERTAIN`.
+3. **Capacity Gap vs. Large Pretrained Models:** Lightweight `AudioCNN` trails AudioSet-pretrained `PANNsCNN14` by ~11 F1 points; future work targets Knowledge Distillation (`PANNsCNN14` → `AudioCNN`) with INT8 quantization.
 
 ---
 
-## 8. Usage, API Reference & Load Testing
+## 8. REST API Reference
 
-### 8.1. Sử dụng qua giao diện Web UI
-1. Mở trình duyệt tại `http://127.0.0.1:8000`.
-2. Chọn một trong ba nguồn đầu vào: tải tệp âm thanh từ máy, nhấn **Ghi âm trực tiếp** bằng micro (xuất PCM WAV), hoặc bấm chọn một trong 10 nút thể loại mẫu có sẵn.
-3. Nhấn **Nhận dạng thể loại** để xem thể loại dự đoán hàng đầu, biểu đồ xác suất Top-3, thẻ giải thích âm học XAI (MFCC, Delta MFCC, Chroma) và nhãn trạng thái `OK` / `UNCERTAIN` / `FALLBACK`.
-
-### 8.2. Sử dụng qua REST API
-
-| Method | Endpoint | Mô tả | Mã lỗi thường gặp |
+| Method | Endpoint | Description | Common Errors |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/health` | Kiểm tra trạng thái sống, `model_version`, `ram_usage_mb` và 10 lớp | `500` |
-| `POST` | `/predict` | Nhận dạng tệp âm thanh gửi qua `multipart/form-data` (trường `file`) | `400` (sai định dạng), `422` (thiếu `file`), `500` (tệp hỏng/im lặng) |
-| `GET` | `/samples/{genre}` | Tải/nghe tệp âm thanh mẫu theo thể loại | `404` (không có thể loại) |
-| `POST` | `/sample-predict/{genre}` | Chạy dự đoán trực tiếp trên tệp mẫu đi kèm | `404` (không có thể loại) |
+| `GET` | `/health` | Health status, `model_version`, `ram_usage_mb`, and 10 classes | `500` |
+| `POST` | `/predict` | Classify uploaded audio via `multipart/form-data` (`file` field) | `400` (invalid format), `422` (missing file), `500` (corrupt/silent) |
+| `GET` | `/samples/{genre}` | Stream bundled demo audio for a genre | `404` |
+| `POST` | `/sample-predict/{genre}` | Run inference directly on a bundled demo sample | `404` |
 
-**Ví dụ gọi `POST /predict` bằng `curl`:**
 ```bash
 curl -X POST "http://127.0.0.1:8000/predict" \
      -H "accept: application/json" \
      -F "file=@data/demo_samples/jazz_demo.wav"
 ```
-*Expected response (`200 OK`):*
-```json
-{
-  "status": "OK",
-  "predicted_genre": "Jazz",
-  "confidence": 0.8412,
-  "top_predictions": [
-    { "genre": "Jazz", "confidence": 0.8412 },
-    { "genre": "Blues", "confidence": 0.0894 },
-    { "genre": "Classical", "confidence": 0.0315 }
-  ],
-  "model_version": "cotmix-audiocnn-onnx-v2.0.0",
-  "backbone": "AUDIOCNN (ONNX Runtime CPU — Render Free)",
-  "latency_ms": 24.8,
-  "device": "cpu"
-}
-```
-
-### 8.3. Kiểm thử chịu tải với `k6` (Real Benchmark)
-Chạy tại thư mục gốc trong khi server `uvicorn` đang hoạt động tại `:8000`:
-```bash
-k6 run scripts/load_test_k6.js
-```
-**Kết quả đo thực tế (`10 VUs`, `2 phút`, tệp `data/demo_samples/rock_demo.wav`):**
-
-| Chỉ số | Mục tiêu SLO | Kết quả thực tế (ONNX CPU) | Đánh giá |
-| :--- | :--- | :--- | :--- |
-| **Tổng số yêu cầu / Kiểm tra** | — | `1.746 requests` (`5.238 / 5.238 checks`) | **PASS** |
-| **Độ trễ trung vị (`p50`)** | `< 500 ms` | **`147.72 ms`** | **PASS** |
-| **Độ trễ `p95`** | `< 1.500 ms` | **`427.81 ms`** | **PASS** |
-| **Tỉ lệ lỗi (`http_req_failed`)** | `< 1.0%` | **`0.00%`** (`0 / 1.746`) | **PASS** |
-| **Thông lượng (Throughput)** | `> 60 req/phút` | **`866 req/phút`** (`14.43 req/s`) | **PASS** |
 
 ---
 
-## 9. Troubleshooting
+## 9. Reproducing Offline Training & Dataset Preparation (Optional)
 
-| Lỗi thường gặp | Nguyên nhân có thể | Cách xử lý |
-| :--- | :--- | :--- |
-| `ModuleNotFoundError: No module named 'onnxruntime'` | Chưa kích hoạt `.venv` hoặc chưa cài thư viện | Kích hoạt `.venv` và chạy `pip install -r requirements.txt`. |
-| `Warning: Model '...' not found` | Đường dẫn `MODEL_PATH` trong `.env` sai hoặc chạy lệnh ngoài thư mục gốc | Chạy lệnh từ thư mục gốc `Music_CoTMix/` và kiểm tra `models/checkpoints/music_cotmix_prod.onnx`. |
-| `Address already in use: 8000` | Cổng `8000` đang bị tiến trình khác chiếm | Đổi sang cổng khác (`uvicorn app.main:app --port 8001`) hoặc tắt tiến trình cũ. |
-| `HTTP 400: Định dạng file không hỗ trợ` | Tải tệp không phải âm thanh (`.txt`, `.pdf`, `.exe`) | Chuyển tệp sang định dạng âm thanh chuẩn `.wav`, `.mp3`, `.ogg`, `.flac`, `.m4a` hoặc `.webm`. |
-| `Tín hiệu âm thanh quá nhỏ hoặc im lặng` | Biên độ đỉnh `< 0.003` (tệp rỗng hoặc micro tắt tiếng) | Bật âm lượng nguồn nhạc lớn hơn hoặc kiểm tra quyền truy cập micro trình duyệt. |
-| `CUDA out of memory` *(khi huấn luyện)* | Batch size quá lớn cho VRAM khi chạy `ASTBackbone`/`PANNsCNN14` | Giảm `--batch_size` (ví dụ `4` hoặc `8`) và giữ bật AMP mặc định trong `main.py`. |
-
----
-
-## 10. Reproducing Offline Training & Dataset Preparation (Optional)
-
-Bộ dữ liệu âm thanh gốc (2.000 tệp WAV, ~1,83 GB) được lưu trữ tách biệt trên Kaggle (xem hướng dẫn tải tại [data/README.md](data/README.md)). Sau khi giải nén vào `data/audio/`:
+The full 2,000-track audio dataset (~1.83 GB) is hosted separately on Kaggle (see [data/README.md](data/README.md) for download instructions). After extracting into `data/audio/`:
 
 ```bash
-# 1. Làm sạch 328 tệp trùng MD5, chia tập theo bài hát 35/35/15/15 và kiểm chứng 0% rò rỉ
+# 1. Deduplicate 328 MD5 duplicates, build zero-leakage 35/35/15/15 splits, and verify 0% leakage
 python -m data.prepare_music_dataset
 python -m data.prepare_music_dataset --verify_split
 
-# 2. Huấn luyện một mô hình cụ thể (AudioCNN, CRNN, ShortChunkResNet, EfficientAT, PANNsCNN14, ASTBackbone)
+# 2. Train a specific backbone (AudioCNN, CRNN, ShortChunkResNet, EfficientAT, PANNsCNN14, ASTBackbone)
 python main.py --dataset MusicGenre --backbone AudioCNN --seed 0 --device cuda:0
 
-# 3. Xuất mô hình sang ONNX kèm kiểm chứng sai số < 1e-4
+# 3. Export trained checkpoint to ONNX with parity verification (< 1e-4)
 python export.py --backbone AudioCNN --checkpoint models/checkpoints/music_cotmix_cnn.pt
 
-# 4. Đóng gói lại bộ dữ liệu & notebook để xuất bản lên Kaggle
-python scripts/prepare_kaggle_bundle.py --username <your-kaggle-username>
+# 4. Package dataset & EDA notebook for Kaggle publishing
+python scripts/prepare_kaggle_bundle.py --username nimesa12 --slug music-genre-recognition-10-genres
 ```
 
 ---
 
-## 11. Citation
+## 10. Citation
 
-Nếu bạn tham khảo mã nguồn hoặc phương pháp trong nghiên cứu/học tập, vui lòng trích dẫn công trình nền tảng CoTMix:
+If you build upon this codebase or methodology, please cite the original CoTMix paper:
 
 ```bibtex
 @article{eldele2024cotmix,
