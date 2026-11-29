@@ -50,11 +50,9 @@ class TestAIMusicClassificationAccuracy:
             Mock     : none (real model inference)
         """
         # ── INPUT SETUP ────────────────────────────────────────────────
-        genre_dir = os.path.join("data", "audio", genre)
-        assert os.path.isdir(genre_dir), f"Directory not found: {genre_dir}"
-        wav_files = [f for f in os.listdir(genre_dir) if f.endswith(".wav")]
-        assert len(wav_files) > 0, f"No WAV files in {genre_dir}"
-        sample_path = os.path.join(genre_dir, wav_files[0])
+        from tests.conftest import resolve_sample_wav
+        sample_path = resolve_sample_wav(genre)
+        assert sample_path is not None, f"No WAV sample found for genre '{genre}' in data/audio or data/demo_samples"
 
         print(f"\n{'─'*55}")
         print(f"  ▶ INPUT")
@@ -112,12 +110,11 @@ class TestAIMusicClassificationAccuracy:
         predicted_classes = set()
         rows = []
 
+        from tests.conftest import resolve_sample_wav
         for genre in GENRES:
-            genre_dir = os.path.join("data", "audio", genre)
-            wav_files = [f for f in os.listdir(genre_dir) if f.endswith(".wav")]
-            if not wav_files:
+            sample_path = resolve_sample_wav(genre)
+            if not sample_path:
                 continue
-            sample_path = os.path.join(genre_dir, wav_files[0])
             result = predictor.predict(sample_path)
             predicted = result.get("predicted_genre", "").lower()
             predicted_classes.add(predicted)

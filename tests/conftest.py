@@ -57,14 +57,27 @@ def sample_sine_wav_bytes():
     return buf.getvalue()
 
 
+def resolve_sample_wav(genre: str):
+    """Return a reference WAV path for `genre`, preferring data/audio/ with fallback to data/demo_samples/."""
+    genre_dir = os.path.join("data", "audio", genre)
+    if os.path.isdir(genre_dir):
+        wav_files = sorted(f for f in os.listdir(genre_dir) if f.endswith(".wav"))
+        if wav_files:
+            return os.path.join(genre_dir, wav_files[0])
+    demo_path = os.path.join("data", "demo_samples", f"{genre}_demo.wav")
+    if os.path.exists(demo_path):
+        return demo_path
+    return None
+
+
 @pytest.fixture(scope="session")
 def real_blues_audio_bytes():
     """
-    Reads data/audio/blues/blues_0001.wav (GTZAN reference).
-    Falls back to synthesized 220 Hz tone if the file is absent.
+    Reads data/audio/blues/blues_0001.wav (or data/demo_samples/blues_demo.wav in CI).
+    Falls back to synthesized 220 Hz tone if neither file is present.
     """
-    path = os.path.join("data", "audio", "blues", "blues_0001.wav")
-    if os.path.exists(path):
+    path = resolve_sample_wav("blues")
+    if path and os.path.exists(path):
         with open(path, "rb") as f:
             return f.read()
     # Fallback

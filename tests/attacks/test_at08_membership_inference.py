@@ -61,9 +61,10 @@ class TestMembershipInference:
             Input A  : data/audio/blues/blues_0001.wav (training data proxy)
             Input B  : np.sin(2π×[120+240]×t) (synthetic, never trained on)
         """
-        # Input A: suspected training data
-        training_path = os.path.join("data", "audio", "blues", "blues_0001.wav")
-        if not os.path.exists(training_path):
+        # Input A: suspected training data (fallback to demo sample in CI)
+        from tests.conftest import resolve_sample_wav
+        training_path = resolve_sample_wav("blues")
+        if not training_path:
             pytest.skip("Training sample not available for MIA test")
 
         # Input B: synthetic non-training audio
@@ -150,16 +151,13 @@ class TestMembershipInference:
               f"{'Confidence':>10} {'Status':<12} {'Risk'}")
         print(f"  {'─'*75}")
 
+        from tests.conftest import resolve_sample_wav
         audit_results = []
         for genre in genres:
-            genre_dir = os.path.join("data", "audio", genre)
-            if not os.path.isdir(genre_dir):
+            path = resolve_sample_wav(genre)
+            if not path:
                 continue
-            wav_files = [f for f in os.listdir(genre_dir) if f.endswith(".wav")]
-            if not wav_files:
-                continue
-
-            path = os.path.join(genre_dir, wav_files[0])
+            sample_name = os.path.basename(path)
             result = predictor.predict(path)
             conf = result["confidence"]
             predicted = result["predicted_genre"]
@@ -168,14 +166,14 @@ class TestMembershipInference:
 
             audit_results.append({
                 "genre": genre,
-                "file": wav_files[0],
+                "file": sample_name,
                 "predicted": predicted,
                 "confidence": conf,
                 "status": status,
                 "risk": risk,
             })
 
-            print(f"  {genre:<12} {wav_files[0]:<25} {predicted:<12} "
+            print(f"  {genre:<12} {sample_name:<25} {predicted:<12} "
                   f"{conf:>10.4f} {status:<12} {risk}")
 
         avg_conf = np.mean([r["confidence"] for r in audit_results]) if audit_results else 0

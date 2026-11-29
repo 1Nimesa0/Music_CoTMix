@@ -15,7 +15,7 @@ export const options = {
     },
 };
 
-const sampleAudio = open('./data/audio/rock/rock_0001.wav', 'b');
+const sampleAudio = open('../data/demo_samples/rock_demo.wav', 'b');
 
 export default function () {
     // 1. Healthcheck Request

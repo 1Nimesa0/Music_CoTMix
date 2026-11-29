@@ -22,7 +22,7 @@ Run:
 
 import json
 from unittest.mock import patch
-import torch
+import numpy as np
 import pytest
 
 
@@ -47,12 +47,12 @@ class TestAIConfidenceGate:
         print(f"    Injected Logits: logit[0]=5.0, others=-10.0 → Softmax probability ~ 0.95")
         print(f"    Expected Gate: Status 'OK' (Threshold >= 0.80)")
 
-        dummy_tensor = torch.zeros(1, 1, 128, 256).to(predictor.device)
+        dummy_tensor = np.zeros((1, 1, 128, 256), dtype=np.float32)
         dummy_explain = {
             "mfcc": 0.85, "delta_mfcc": 0.70, "chroma": 0.80, "spectral_centroid_hz": 2000.0
         }
 
-        mock_logits = torch.tensor([[-10.0] * 10]).to(predictor.device)
+        mock_logits = np.full((1, 10), -10.0, dtype=np.float32)
         mock_logits[0, 0] = 5.0  # High probability for Blues
 
         with patch.object(predictor, "preprocess_audio", return_value=(dummy_tensor, dummy_explain)), \
@@ -90,12 +90,12 @@ class TestAIConfidenceGate:
         print(f"    Injected Logits: logit[5]=-0.356, others=-3.40 → Softmax probability ~ 0.70")
         print(f"    Expected Gate: Status 'UNCERTAIN' (0.60 <= Conf < 0.80)")
 
-        dummy_tensor = torch.zeros(1, 1, 128, 256).to(predictor.device)
+        dummy_tensor = np.zeros((1, 1, 128, 256), dtype=np.float32)
         dummy_explain = {
             "mfcc": 0.75, "delta_mfcc": 0.65, "chroma": 0.70, "spectral_centroid_hz": 2000.0
         }
 
-        mock_logits = torch.tensor([[-3.40] * 10]).to(predictor.device)
+        mock_logits = np.full((1, 10), -3.40, dtype=np.float32)
         mock_logits[0, 5] = -0.356  # index 5 = 'Jazz'
 
         with patch.object(predictor, "preprocess_audio", return_value=(dummy_tensor, dummy_explain)), \
@@ -131,12 +131,12 @@ class TestAIConfidenceGate:
         print(f"    Injected Logits: All zeros [0, 0, ..., 0] → Softmax probability = 0.10 across 10 classes")
         print(f"    Expected Gate: Status 'FALLBACK' (Threshold < 0.60)")
 
-        dummy_tensor = torch.zeros(1, 1, 128, 256).to(predictor.device)
+        dummy_tensor = np.zeros((1, 1, 128, 256), dtype=np.float32)
         dummy_explain = {
             "mfcc": 0.50, "delta_mfcc": 0.50, "chroma": 0.50, "spectral_centroid_hz": 1500.0
         }
 
-        mock_logits = torch.zeros(1, 10).to(predictor.device)
+        mock_logits = np.zeros((1, 10), dtype=np.float32)
 
         with patch.object(predictor, "preprocess_audio", return_value=(dummy_tensor, dummy_explain)), \
              patch.object(predictor.classifier, "forward", return_value=mock_logits):
@@ -161,12 +161,12 @@ class TestAIConfidenceGate:
         WHEN   : predictor.predict() runs inference.
         THEN   : Status is 'OK'.
         """
-        dummy_tensor = torch.zeros(1, 1, 128, 256).to(predictor.device)
+        dummy_tensor = np.zeros((1, 1, 128, 256), dtype=np.float32)
         dummy_explain = {"mfcc": 0.5, "delta_mfcc": 0.5, "chroma": 0.5, "spectral_centroid_hz": 1500.0}
 
         # target p = 0.80 for class 0, and (0.20/9) = 0.0222 for other 9
         # ln(0.80) = -0.2231, ln(0.0222) = -3.8077
-        mock_logits = torch.tensor([[-3.8077] * 10]).to(predictor.device)
+        mock_logits = np.full((1, 10), -3.8077, dtype=np.float32)
         mock_logits[0, 0] = -0.2231
 
         with patch.object(predictor, "preprocess_audio", return_value=(dummy_tensor, dummy_explain)), \

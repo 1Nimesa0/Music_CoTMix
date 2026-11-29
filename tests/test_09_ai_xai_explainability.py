@@ -132,11 +132,11 @@ class TestXAIExplainability:
             Tracks   : data/audio/classical/classical_0001.wav vs data/audio/metal/metal_0001.wav
             Target   : spectral_centroid_hz feature
         """
-        import os
-        classical_path = os.path.join("data", "audio", "classical", "classical_0001.wav")
-        metal_path = os.path.join("data", "audio", "metal", "metal_0001.wav")
+        from tests.conftest import resolve_sample_wav
+        classical_path = resolve_sample_wav("classical")
+        metal_path = resolve_sample_wav("metal")
 
-        if not (os.path.exists(classical_path) and os.path.exists(metal_path)):
+        if not (classical_path and metal_path):
             pytest.skip("Audio reference tracks not found")
 
         _, xai_classical = predictor.preprocess_audio(classical_path)
