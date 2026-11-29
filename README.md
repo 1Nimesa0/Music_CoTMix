@@ -77,47 +77,48 @@ This project adapts the original **CoTMix** framework ([Eldele et al., IEEE TAI 
 
 In `algorithms.py` and `models/loss.py`, the total adaptation objective combines **four complementary loss terms** (computed in FP32 for numerical stability under CUDA AMP, with gradient clipping `max_norm = 5.0`):
 
-$$
-\mathcal{L}_{\text{total}} = \lambda_{\text{cls}}\,\mathcal{L}_{\text{CE}}^{(s)} + \lambda_{\text{sup}}\,\mathcal{L}_{\text{SupCon}}^{(s)} + \lambda_{\text{ntx}}\,\mathcal{L}_{\text{NT-Xent}}^{(t)} + \lambda_{\text{ent}}\,\mathcal{L}_{\text{GatedEnt}}^{(t)}
-$$
+```math
+\mathcal{L}_{\text{total}} = \lambda_{\text{cls}} \mathcal{L}_{\text{CE}}^{(s)} + \lambda_{\text{sup}} \mathcal{L}_{\text{SupCon}}^{(s)} + \lambda_{\text{ntx}} \mathcal{L}_{\text{NT-Xent}}^{(t)} + \lambda_{\text{ent}} \mathcal{L}_{\text{GatedEnt}}^{(t)}
+```
 
 with default weights for `MusicGenre`: $\lambda_{\text{cls}} = 1.00$, $\lambda_{\text{sup}} = 0.15$, $\lambda_{\text{ntx}} = 0.15$, $\lambda_{\text{ent}} = 0.05$.
 
 #### 1. Source Supervised Cross-Entropy ($\mathcal{L}_{\text{CE}}^{(s)}$)
-$$
-\mathcal{L}_{\text{CE}}^{(s)} = -\frac{1}{N} \sum_{i=1}^{N} \log \frac{\exp\!\left(z_{i, y_i}^{(s)}\right)}{\sum_{c=1}^{C} \exp\!\left(z_{i, c}^{(s)}\right)}
-$$
+
+```math
+\mathcal{L}_{\text{CE}}^{(s)} = -\frac{1}{N} \sum_{i=1}^{N} \log \frac{\exp\left(z_{i, y_i}^{(s)}\right)}{\sum_{c=1}^{C} \exp\left(z_{i, c}^{(s)}\right)}
+```
 - **Difference vs. Original CoTMix:** Same formulation; weight raised to `1.00` (vs. `0.78–0.98` in original benchmarks).
 - **Why it is needed:** Since target noisy recordings are unlabeled (Unsupervised Domain Adaptation), $\mathcal{L}_{\text{CE}}^{(s)}$ anchors the 10-genre semantic decision boundaries using labeled studio-clean source tracks.
 
 #### 2. Source-Dominant Supervised Contrastive Loss ($\mathcal{L}_{\text{SupCon}}^{(s)}$ — `SupConLoss`)
 For each source track, we form two views — the clean spectrogram logits $z_i^{(s)}$ and the source-dominant 2D temporal mixup logits $\tilde{z}_i^{(s)}$ — L2-normalize them ($\hat{z} = z / \|z\|_2$), and pull same-genre pairs $P(i)$ together across all $2N$ views (`contrast_mode='all'`, temperature $\tau = 0.2$):
 
-$$
-\mathcal{L}_{\text{SupCon}}^{(s)} = \frac{1}{2N} \sum_{i \in I} \frac{-\tau}{|P(i)|} \sum_{p \in P(i)} \log \frac{\exp\!\left(\hat{z}_i \cdot \hat{z}_p / \tau\right)}{\sum_{a \in A(i)} \exp\!\left(\hat{z}_i \cdot \hat{z}_a / \tau\right)}
-$$
+```math
+\mathcal{L}_{\text{SupCon}}^{(s)} = \frac{1}{2N} \sum_{i \in I} \frac{-\tau}{|P(i)|} \sum_{p \in P(i)} \log \frac{\exp\left(\hat{z}_i \cdot \hat{z}_p / \tau\right)}{\sum_{a \in A(i)} \exp\left(\hat{z}_i \cdot \hat{z}_a / \tau\right)}
+```
 - **Difference vs. Original CoTMix:** Added explicit L2 feature normalization for FP16 AMP stability and increased weight from `0.10` → `0.15`.
 - **Why it is needed:** Teaches the encoder to cluster tracks of the *same genre* regardless of injected background noise (20% temporally shifted target spectrogram), directly building noise invariance in the latent space.
 
 #### 3. Target-Dominant Contrastive Loss ($\mathcal{L}_{\text{NT-Xent}}^{(t)}$ — `NTXentLoss`)
 For each unlabeled noisy target track, its original logits $z_i^{(t)}$ and its target-dominant 2D temporal mixup logits $\tilde{z}_i^{(t)}$ form a positive pair $(k, k^+)$ using cosine similarity $\text{sim}(u, v) = \frac{u^\top v}{\|u\|_2 \|v\|_2}$ and temperature $\tau = 0.2$:
 
-$$
-\mathcal{L}_{\text{NT-Xent}}^{(t)} = \frac{1}{2N} \sum_{k=1}^{2N} -\log \frac{\exp\!\left(\text{sim}(z_k, z_{k^+}) / \tau\right)}{\sum_{j=1,\, j \neq k}^{2N} \exp\!\left(\text{sim}(z_k, z_j) / \tau\right)}
-$$
+```math
+\mathcal{L}_{\text{NT-Xent}}^{(t)} = \frac{1}{2N} \sum_{k=1}^{2N} -\log \frac{\exp\left(\text{sim}(z_k, z_{k^+}) / \tau\right)}{\sum_{j=1, j \neq k}^{2N} \exp\left(\text{sim}(z_k, z_j) / \tau\right)}
+```
 - **Difference vs. Original CoTMix:** Refactored to compute correlation masks dynamically from the runtime batch size (preventing crashes on the final partial batch) and increased weight from `0.10` → `0.15`.
 - **Why it is needed:** Aligns unlabeled real-world noisy target recordings with their cleaner target-dominant cross-domain views without requiring target labels, shrinking the Clean-to-Noisy domain shift.
 
 #### 4. Confidence-Gated Conditional Entropy Loss ($\mathcal{L}_{\text{GatedEnt}}^{(t)}$ — `ConfidenceGatedEntropyLoss`)
-Let $p_i = \text{softmax}(z_i^{(t)})$ be the predicted genre distribution for target sample $i$, with Shannon entropy $H(p_i) = -\sum_{c=1}^{C} p_{i,c} \log p_{i,c}$ and confidence gate mask $m_i = \mathbb{I}\!\left(\max_c p_{i,c} \ge \theta\right)$ ($\theta = 0.60$):
+Let $p_i = \text{softmax}(z_i^{(t)})$ be the predicted genre distribution for target sample $i$, with Shannon entropy $H(p_i) = -\sum_{c=1}^{C} p_{i,c} \log p_{i,c}$ and confidence gate mask $m_i = \mathbb{I}(\max_c p_{i,c} \ge \theta)$ ($\theta = 0.60$):
 
-$$
+```math
 \mathcal{L}_{\text{GatedEnt}}^{(t)} =
 \begin{cases}
-\dfrac{\sum_{i=1}^{N} m_i \, H(p_i)}{\sum_{i=1}^{N} m_i + \epsilon}, & \text{if } \sum_{i=1}^{N} m_i > 0 \\[10pt]
+\dfrac{\sum_{i=1}^{N} m_i H(p_i)}{\sum_{i=1}^{N} m_i + \epsilon}, & \text{if } \sum_{i=1}^{N} m_i > 0 \\[10pt]
 0.1 \cdot \dfrac{1}{N} \sum_{i=1}^{N} H(p_i), & \text{otherwise (soft fallback)}
 \end{cases}
-$$
+```
 - **Difference vs. Original CoTMix (Key Algorithmic Change):** Original CoTMix applies **unconditional** `ConditionalEntropyLoss` ($\frac{1}{N}\sum_{i=1}^{N} H(p_i)$) to *every* target sample. We replace it with **`ConfidenceGatedEntropyLoss(threshold=0.60)`** plus a `0.1×` soft fallback (keeping gradients alive early in training; toggleable via `--disable_gating`).
 - **Why it is needed:** Real-world noisy audio (e.g., low-SNR street/café noise) contains severely corrupted clips whose initial predictions are wrong. Unconditional entropy minimization forces the network to become **overconfident on wrong classes (entropy collapse)**; confidence gating sharpens target decision boundaries *only* on reliable predictions ($\max_c p_{i,c} \ge 0.60$).
 
