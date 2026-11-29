@@ -87,18 +87,25 @@ async def predict_genre(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"Lỗi suy luận: {str(e)}")
 
 
+def _resolve_sample_path(genre: str):
+    """Resolves a bundled WAV sample from data/audio/<genre> or lean Docker data/demo_samples/."""
+    g = genre.lower()
+    genre_dir = os.path.join("data", "audio", g)
+    if os.path.isdir(genre_dir):
+        files = [f for f in os.listdir(genre_dir) if f.endswith(".wav")]
+        if not files:
+            raise HTTPException(status_code=404, detail="Không tìm thấy file mẫu")
+        return os.path.join(genre_dir, files[0]), files[0]
+    demo_path = os.path.join("data", "demo_samples", f"{g}_demo.wav")
+    if os.path.isfile(demo_path):
+        return demo_path, os.path.basename(demo_path)
+    raise HTTPException(status_code=404, detail="Thể loại mẫu không tồn tại")
+
+
 @app.get("/samples/{genre}", tags=["Presets"])
 def get_sample_audio(genre: str):
     """Streams a bundled audio sample for the requested genre."""
-    genre_dir = os.path.join("data", "audio", genre.lower())
-    if not os.path.isdir(genre_dir):
-        raise HTTPException(status_code=404, detail="Thể loại mẫu không tồn tại")
-
-    files = [f for f in os.listdir(genre_dir) if f.endswith(".wav")]
-    if not files:
-        raise HTTPException(status_code=404, detail="Không tìm thấy file mẫu")
-
-    sample_path = os.path.join(genre_dir, files[0])
+    sample_path, _ = _resolve_sample_path(genre)
     return FileResponse(sample_path, media_type="audio/wav", filename=f"{genre}_sample.wav")
 
 
@@ -106,19 +113,10 @@ def get_sample_audio(genre: str):
 async def predict_sample_audio(genre: str):
     """Instantly evaluates a bundled sample audio without uploading."""
     p = get_predictor()
-
-    genre_dir = os.path.join("data", "audio", genre.lower())
-    if not os.path.isdir(genre_dir):
-        raise HTTPException(status_code=404, detail="Thể loại mẫu không tồn tại")
-
-    files = [f for f in os.listdir(genre_dir) if f.endswith(".wav")]
-    if not files:
-        raise HTTPException(status_code=404, detail="Không tìm thấy file mẫu")
-
-    sample_path = os.path.join(genre_dir, files[0])
+    sample_path, fname = _resolve_sample_path(genre)
     result = await run_in_threadpool(p.predict, sample_path)
     result["sample_genre"] = genre
-    result["filename"] = files[0]
+    result["filename"] = fname
     result["audio_url"] = f"/samples/{genre.lower()}"
     return JSONResponse(content=result)
 

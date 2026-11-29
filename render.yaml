@@ -5,7 +5,7 @@ services:
     region: singapore
     plan: free
     branch: main
-    buildCommand: "pip install --upgrade pip && pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu && pip install --no-cache-dir -r requirements.txt"
+    buildCommand: "pip install --upgrade pip && pip install --no-cache-dir -r requirements.txt"
     startCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1"
     healthCheckPath: /health
     autoDeploy: true
@@ -13,10 +13,12 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: BACKBONE
-        value: cnn
+        value: audiocnn
       - key: MODEL_PATH
-        value: models/checkpoints/music_cotmix_cnn.pt
+        value: models/checkpoints/music_cotmix_prod.onnx
       - key: DEVICE
         value: cpu
+      - key: ORT_THREADS
+        value: "2"
       - key: CONFIDENCE_THRESHOLD
         value: "0.80"

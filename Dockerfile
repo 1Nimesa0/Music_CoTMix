@@ -2,10 +2,10 @@
 FROM python:3.11-slim
 
 LABEL maintainer="Music CoTMix AI Team" \
-      description="Production Docker Image for Cross-Environment Music Genre Recognition API (AudioCNN & DinoV3)" \
-      version="1.0.0"
+      description="Production ONNX Runtime Docker Image for Cross-Environment Music Genre Recognition API" \
+      version="2.0.0"
 
-# Install system audio libraries for librosa & soundfile
+# Install minimal system audio libraries for librosa & soundfile
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libsndfile1 \
     ffmpeg \
@@ -14,30 +14,29 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Cache dependencies
+# Install lean ONNX Runtime production dependencies (no PyTorch/timm bloat)
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
-# Copy application files, configs and pre-trained models
+# Copy serving app, ONNX model artifact, and 10 demo audio samples (~9 MB instead of 1.9 GB)
 COPY app/ ./app/
 COPY configs/ ./configs/
-COPY models/ ./models/
-COPY data/audio/ ./data/audio/
+COPY models/checkpoints/music_cotmix_prod.onnx ./models/checkpoints/
+COPY models/checkpoints/music_cotmix_prod.meta.json ./models/checkpoints/
+COPY data/demo_samples/ ./data/demo_samples/
 
-# Default Environment Variables for Serving
 ENV PORT=8000 \
-    BACKBONE=cnn \
-    MODEL_PATH=models/checkpoints/music_cotmix_cnn.pt \
+    BACKBONE=audiocnn \
+    MODEL_PATH=models/checkpoints/music_cotmix_prod.onnx \
     DEVICE=cpu \
+    ORT_THREADS=2 \
     CONFIDENCE_THRESHOLD=0.80 \
     PYTHONUNBUFFERED=1
 
 EXPOSE 8000
 
-# Container Healthcheck
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD curl -f http://localhost:${PORT}/health || exit 1
 
-# Start FastAPI serving server
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --workers 1"]

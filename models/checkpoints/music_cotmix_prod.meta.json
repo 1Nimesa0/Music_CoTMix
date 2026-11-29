@@ -1,0 +1,38 @@
+{
+  "backbone": "AudioCNN",
+  "model_version": "cotmix-audiocnn-onnx-v2.0.0",
+  "class_names": [
+    "blues",
+    "classical",
+    "country",
+    "disco",
+    "hiphop",
+    "jazz",
+    "metal",
+    "pop",
+    "reggae",
+    "rock"
+  ],
+  "onnx_file": "music_cotmix_prod.onnx",
+  "onnx_size_mb": 4.06,
+  "input_shape": [
+    1,
+    1,
+    128,
+    256
+  ],
+  "frontend": {
+    "sample_rate": 16000,
+    "n_fft": 2048,
+    "hop_length": 512,
+    "n_mels": 128,
+    "target_frames": 256,
+    "norm_mode": "db_clip"
+  },
+  "parity": {
+    "max_abs_diff": 4.522502422332764e-06,
+    "mean_abs_diff": 1.7337500821668073e-06,
+    "threshold": 0.0001,
+    "passed": true
+  }
+}

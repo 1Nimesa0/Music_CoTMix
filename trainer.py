@@ -1,214 +1,347 @@
+import collections
+import copy
+import json
+import os
+import time
+import warnings
+
+import numpy as np
+import pandas as pd
+import sklearn.exceptions
 import torch
 import torch.nn.functional as F
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    cohen_kappa_score,
+    confusion_matrix,
+    f1_score,
+)
 
-import os, time
-import wandb
-import pandas as pd
-import numpy as np
-from dataloader import data_generator
+from algorithms import get_algorithm_class
 from configs.data_model_configs import get_dataset_class
-from configs.hparams import get_hparams_class
+from configs.hparams import get_backbone_hparams, get_hparams_class
+from dataloader import data_generator, load_pt_loader
+from models.models import get_backbone_class
+from utils import (
+    AverageMeter,
+    _calc_metrics,
+    copy_Files,
+    fix_randomness,
+    save_checkpoint,
+    starting_logs,
+)
 
-from configs.sweep_params import sweep_alg_hparams
-from utils import fix_randomness, copy_Files, starting_logs, save_checkpoint, _calc_metrics
-from utils import calc_dev_risk, calculate_risk
-
-import warnings
-import sklearn.exceptions
 warnings.filterwarnings("ignore", category=sklearn.exceptions.UndefinedMetricWarning)
 
-import collections
-from algorithms import get_algorithm_class
-from models.models import get_backbone_class
-from utils import AverageMeter
+SNR_LEVELS = [-5, 0, 5, 10, 15, 20]
 
 
 class ConfigWrapper(dict):
-    """Fallback dictionary wrapper mimicking wandb.config interface."""
+    """Dictionary wrapper supporting attribute-style access."""
+
     def __getattr__(self, name):
-        if name in self:
-            return self[name]
-        return None
+        return self.get(name, None)
 
 
 class cross_domain_trainer(object):
-    """
-    Main training and domain adaptation execution engine for CoTMix.
-    """
+    """Main training, validation, and evaluation engine for CoTMix audio backbones."""
+
     def __init__(self, args):
+        self.args = args
         self.da_method = args.da_method
         self.dataset = args.dataset
         self.backbone = args.backbone
         self.device = torch.device(args.device if torch.cuda.is_available() or "cpu" in args.device else "cpu")
         self.num_sweeps = args.num_sweeps
-
-        # Experiment Description
         self.run_description = args.run_description
         self.experiment_description = args.experiment_description
         self.is_sweep = args.is_sweep
         self.sweep_project = args.sweep_project
-
-        # Paths
         self.home_path = os.getcwd()
         self.save_dir = args.save_dir
         self.data_path = os.path.join(args.data_path, self.dataset)
         self.create_save_dir()
-
-        # Runs
         self.num_runs = args.num_runs
 
-        # Configurations & Hyperparameters
         self.dataset_configs, self.hparams_class = self.get_configs()
+        if getattr(args, "no_pretrained", False):
+            self.dataset_configs.pretrained = False
+        else:
+            self.dataset_configs.pretrained = True
+
         self.default_hparams = {
             **self.hparams_class.alg_hparams[self.da_method],
-            **self.hparams_class.train_params
+            **self.hparams_class.train_params,
+            **get_backbone_hparams(self.backbone),
         }
 
-        # CLI overrides
-        if getattr(args, 'num_epochs', None) is not None:
-            self.default_hparams['num_epochs'] = args.num_epochs
-        if getattr(args, 'batch_size', None) is not None:
-            self.default_hparams['batch_size'] = args.batch_size
+        # CLI overrides & ablation switches
+        for arg_name in [
+            "num_epochs", "batch_size", "learning_rate",
+            "mix_ratio", "temporal_shift", "entropy_threshold",
+        ]:
+            val = getattr(args, arg_name, None)
+            if val is not None:
+                self.default_hparams[arg_name] = val
 
-    def sweep(self):
-        sweep_runs_count = self.num_sweeps
-        sweep_config = {
-            'method': "random",
-            'metric': {'name': 'dev_risk', 'goal': 'minimize'},
-            'name': f"{self.run_description}",
-            'parameters': {**sweep_alg_hparams[self.da_method]}
+        self.default_hparams["no_adapt"] = bool(getattr(args, "no_adapt", False))
+        self.default_hparams["target_supervised"] = bool(getattr(args, "target_supervised", False))
+        self.default_hparams["disable_gating"] = bool(getattr(args, "disable_gating", False))
+        self.default_hparams["drop_loss"] = str(getattr(args, "drop_loss", "none"))
+        self.default_hparams["mix_axis"] = str(getattr(args, "mix_axis", "time"))
+        self.default_hparams["use_amp"] = not bool(getattr(args, "no_amp", False))
+
+    def _eval_loader(self, algorithm, loader, return_embeddings: bool = False):
+        fe = algorithm.feature_extractor
+        cls = algorithm.classifier
+        fe.eval()
+        cls.eval()
+
+        preds, trues, probs_max = [], [], []
+        feats_list = []
+        losses = []
+        use_amp = getattr(algorithm, "use_amp", False)
+
+        with torch.no_grad():
+            for x, y in loader:
+                x = x.float().to(self.device, non_blocking=True)
+                y = y.view(-1).long().to(self.device, non_blocking=True)
+                with torch.amp.autocast("cuda", enabled=use_amp):
+                    feat = fe(x)
+                    logits = cls(feat)
+                    loss = F.cross_entropy(logits, y)
+                losses.append(float(loss.item()))
+                probs = F.softmax(logits.float(), dim=1)
+                mp, pred = probs.max(dim=1)
+                preds.append(pred.cpu().numpy())
+                trues.append(y.cpu().numpy())
+                probs_max.append(mp.cpu().numpy())
+                if return_embeddings:
+                    feats_list.append(feat.float().cpu().numpy())
+
+        y_pred = np.concatenate(preds)
+        y_true = np.concatenate(trues)
+        conf = np.concatenate(probs_max)
+        acc = float(accuracy_score(y_true, y_pred) * 100.0)
+        f1_macro = float(f1_score(y_true, y_pred, average="macro") * 100.0)
+        f1_weighted = float(f1_score(y_true, y_pred, average="weighted") * 100.0)
+        kappa = float(cohen_kappa_score(y_true, y_pred))
+        cm = confusion_matrix(y_true, y_pred, labels=list(range(self.dataset_configs.num_classes))).tolist()
+        cls_rep = classification_report(
+            y_true, y_pred, target_names=self.dataset_configs.class_names,
+            output_dict=True, zero_division=0,
+        )
+        res = {
+            "loss": float(np.mean(losses)) if losses else 0.0,
+            "accuracy": round(acc, 4),
+            "macro_f1": round(f1_macro, 4),
+            "weighted_f1": round(f1_weighted, 4),
+            "kappa": round(kappa, 4),
+            "mean_confidence": round(float(np.mean(conf)), 4),
+            "confusion_matrix": cm,
+            "per_class": {
+                g: {
+                    "precision": round(cls_rep[g]["precision"] * 100.0, 2),
+                    "recall": round(cls_rep[g]["recall"] * 100.0, 2),
+                    "f1": round(cls_rep[g]["f1-score"] * 100.0, 2),
+                    "support": int(cls_rep[g]["support"]),
+                }
+                for g in self.dataset_configs.class_names
+                if g in cls_rep
+            },
         }
-        sweep_id = wandb.sweep(sweep_config, project=self.sweep_project, entity='emadeldeen')
-        wandb.agent(sweep_id, self.train, count=sweep_runs_count)
+        if return_embeddings:
+            res["embeddings"] = np.concatenate(feats_list, axis=0)
+            res["labels"] = y_true
+            res["preds"] = y_pred
+        return res
 
     def train(self):
         os.environ["WANDB_SILENT"] = "true"
         os.environ["WANDB_MODE"] = "offline"
+        self.hparams = ConfigWrapper(self.default_hparams)
 
         run_name = f"sweep_{self.run_description}" if self.is_sweep else f"{self.run_description}"
-        try:
-            wandb.init(config=self.default_hparams, mode="offline", name=run_name, project=self.sweep_project)
-            self.hparams = wandb.config
-        except Exception as e:
-            print(f"[Training] Notice: wandb offline fallback active ({e})")
-            self.hparams = ConfigWrapper(self.default_hparams)
-
         self.exp_log_dir = os.path.join(self.save_dir, self.experiment_description, run_name)
         os.makedirs(self.exp_log_dir, exist_ok=True)
         copy_Files(self.exp_log_dir)
 
         scenarios = self.dataset_configs.scenarios
-        self.metrics = {'accuracy': [], 'f1_score': [], 'src_risk': [], 'trg_risk': [], 'dev_risk': []}
+        self.metrics = {"accuracy": [], "f1_score": []}
+        base_seed = getattr(self.args, "seed", None)
+        seeds = [base_seed] if base_seed is not None else list(range(self.num_runs))
 
-        start_time = time.time()
-        for i in scenarios:
-            src_id = i[0]
-            trg_id = i[1]
+        all_run_results = []
+        for src_id, trg_id in scenarios:
+            for seed in seeds:
+                t0 = time.time()
+                fix_randomness(seed)
+                if torch.cuda.is_available() and "cuda" in str(self.device):
+                    torch.cuda.init()
+                    torch.cuda.reset_peak_memory_stats(0)
 
-            for run_id in range(self.num_runs):
-                fix_randomness(run_id)
                 self.logger, self.scenario_log_dir = starting_logs(
-                    self.dataset, self.da_method, self.exp_log_dir, src_id, trg_id, run_id
+                    self.dataset, self.da_method, self.exp_log_dir, src_id, trg_id, seed
                 )
-
                 self.load_data(src_id, trg_id)
 
                 algorithm_class = get_algorithm_class(self.da_method)
                 backbone_fe = get_backbone_class(self.backbone)
-
                 algorithm = algorithm_class(backbone_fe, self.dataset_configs, self.hparams, self.device)
                 algorithm.to(self.device)
 
-                loss_avg_meters = collections.defaultdict(lambda: AverageMeter())
-                num_epochs = int(self.hparams["num_epochs"])
-
-                for epoch in range(1, num_epochs + 1):
-                    joint_loaders = enumerate(zip(self.src_train_dl, self.trg_train_dl))
-                    algorithm.train()
-
-                    for step, ((src_x, src_y), (trg_x, _)) in joint_loaders:
-                        src_x = src_x.float().to(self.device)
-                        src_y = src_y.long().to(self.device)
-                        trg_x = trg_x.float().to(self.device)
-
-                        losses = algorithm.update(src_x, src_y, trg_x)
-
-                        for key, val in losses.items():
-                            loss_avg_meters[key].update(val, src_x.size(0))
-
-                    self.logger.debug(f'[Epoch : {epoch}/{num_epochs}]')
-                    for key, val in loss_avg_meters.items():
-                        self.logger.debug(f'{key}\t: {val.avg:2.4f}')
-                    self.logger.debug(f'-------------------------------------')
-
-                self.algorithm = algorithm
-                save_checkpoint(
-                    self.home_path, self.algorithm, scenarios, self.dataset_configs,
-                    self.scenario_log_dir, self.hparams
+                n_params = sum(p.numel() for p in algorithm.network.parameters())
+                n_trainable = sum(p.numel() for p in algorithm.network.parameters() if p.requires_grad)
+                self.logger.debug(
+                    f"[Model] Backbone={self.backbone} | Params={n_params:,} (trainable={n_trainable:,}) | "
+                    f"no_adapt={self.hparams['no_adapt']} | target_sup={self.hparams['target_supervised']}"
                 )
 
-                # Export active production checkpoint for decoupled inference
-                if self.dataset == "MusicGenre":
-                    ckpt_dir = os.path.join(self.home_path, "models", "checkpoints")
-                    os.makedirs(ckpt_dir, exist_ok=True)
-                    prod_ckpt_path = os.path.join(ckpt_dir, "music_cotmix_dinov3.pt")
-                    save_dict = {
-                        "x-domains": scenarios,
-                        "configs": self.dataset_configs.__dict__,
-                        "hparams": dict(self.hparams),
-                        "model_dict": self.algorithm.state_dict(),
-                        "class_names": self.dataset_configs.class_names,
-                        "backbone": self.backbone,
-                        "model_version": "cotmix-dinov3-v1.0.0",
-                        "trained_scenarios": f"{src_id}->{trg_id}"
-                    }
-                    torch.save(save_dict, prod_ckpt_path)
-                    self.logger.debug(f"[Production] Exported active model artifact to: {prod_ckpt_path}")
+                num_epochs = int(self.hparams["num_epochs"])
+                scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(algorithm.optimizer, T_max=max(1, num_epochs))
 
-                self.evaluate()
-                self.calc_results_per_run()
+                best_val_f1 = -1.0
+                best_epoch = 0
+                best_state = None
+                history = []
 
-        self.logger.debug(f'Interval = {time.time() - start_time:.2f} seconds.')
-        self.calc_overall_results()
+                for epoch in range(1, num_epochs + 1):
+                    loss_avg_meters = collections.defaultdict(lambda: AverageMeter())
+                    algorithm.train()
+                    for (src_x, src_y), (trg_x, trg_y) in zip(self.src_train_dl, self.trg_train_dl):
+                        src_x = src_x.float().to(self.device, non_blocking=True)
+                        src_y = src_y.long().to(self.device, non_blocking=True)
+                        trg_x = trg_x.float().to(self.device, non_blocking=True)
+                        trg_y = trg_y.long().to(self.device, non_blocking=True)
+                        losses = algorithm.update(src_x, src_y, trg_x, trg_y=trg_y)
+                        for key, val in losses.items():
+                            loss_avg_meters[key].update(val, src_x.size(0))
+                    scheduler.step()
 
-        try:
-            average_metrics = {metric: np.mean(value) for (metric, value) in self.metrics.items() if len(value) > 0}
-            wandb.log(average_metrics)
-        except Exception:
-            pass
+                    ep_rec = {"epoch": epoch, **{k: round(v.avg, 5) for k, v in loss_avg_meters.items()}}
+                    if self.val_noisy_dl is not None:
+                        val_noisy_res = self._eval_loader(algorithm, self.val_noisy_dl)
+                        val_clean_res = self._eval_loader(algorithm, self.val_clean_dl) if self.val_clean_dl else None
+                        ep_rec["val_noisy_acc"] = val_noisy_res["accuracy"]
+                        ep_rec["val_noisy_f1"] = val_noisy_res["macro_f1"]
+                        if val_clean_res:
+                            ep_rec["val_clean_acc"] = val_clean_res["accuracy"]
+                            ep_rec["val_clean_f1"] = val_clean_res["macro_f1"]
+                        if val_noisy_res["macro_f1"] > best_val_f1:
+                            best_val_f1 = val_noisy_res["macro_f1"]
+                            best_epoch = epoch
+                            best_state = copy.deepcopy(algorithm.state_dict())
+                        self.logger.debug(
+                            f"[Epoch {epoch:02d}/{num_epochs}] loss={ep_rec['Total_loss']:.4f} | "
+                            f"val_noisy_f1={val_noisy_res['macro_f1']:.2f}% (best={best_val_f1:.2f}% @ep{best_epoch})"
+                        )
+                    else:
+                        self.logger.debug(f"[Epoch {epoch:02d}/{num_epochs}] loss={ep_rec['Total_loss']:.4f}")
+                    history.append(ep_rec)
 
-    def evaluate(self):
-        feature_extractor = self.algorithm.feature_extractor.to(self.device)
-        classifier = self.algorithm.classifier.to(self.device)
+                # Restore best validation checkpoint before touching any test split
+                if best_state is not None:
+                    algorithm.load_state_dict(best_state)
+                self.algorithm = algorithm
 
-        feature_extractor.eval()
-        classifier.eval()
+                save_checkpoint(
+                    self.home_path, self.algorithm, scenarios, self.dataset_configs,
+                    self.scenario_log_dir, self.hparams,
+                )
+                ckpt_file = os.path.join(self.scenario_log_dir, "checkpoint.pt")
+                ckpt_size_mb = round(os.path.getsize(ckpt_file) / (1024 * 1024), 2) if os.path.exists(ckpt_file) else 0.0
 
-        total_loss_ = []
-        self.trg_pred_labels = np.array([])
-        self.trg_true_labels = np.array([])
+                # Evaluate on held-out test splits
+                save_emb = bool(getattr(self.args, "save_embeddings", False))
+                test_noisy_res = self._eval_loader(algorithm, self.trg_test_dl, return_embeddings=save_emb)
+                test_clean_res = self._eval_loader(algorithm, self.src_test_dl, return_embeddings=save_emb)
 
-        with torch.no_grad():
-            for data, labels in self.trg_test_dl:
-                data = data.float().to(self.device)
-                labels = labels.view((-1)).long().to(self.device)
+                if save_emb:
+                    np.savez_compressed(
+                        os.path.join(self.scenario_log_dir, "embeddings.npz"),
+                        clean_emb=test_clean_res.pop("embeddings"),
+                        clean_labels=test_clean_res.pop("labels"),
+                        clean_preds=test_clean_res.pop("preds"),
+                        noisy_emb=test_noisy_res.pop("embeddings"),
+                        noisy_labels=test_noisy_res.pop("labels"),
+                        noisy_preds=test_noisy_res.pop("preds"),
+                    )
 
-                features = feature_extractor(data)
-                predictions = classifier(features)
+                eval_extra = {}
+                bs = int(self.hparams["batch_size"])
+                esc_path = os.path.join(self.data_path, "test_esc50.pt")
+                if os.path.exists(esc_path):
+                    esc_dl = load_pt_loader(esc_path, batch_size=bs, shuffle=False)
+                    eval_extra["test_esc50"] = self._eval_loader(algorithm, esc_dl)
 
-                loss = F.cross_entropy(predictions, labels)
-                total_loss_.append(loss.item())
+                if bool(getattr(self.args, "eval_snr", False)):
+                    eval_extra["snr_curve"] = {}
+                    for snr in SNR_LEVELS:
+                        p = os.path.join(self.data_path, f"test_snr_{snr}.pt")
+                        if os.path.exists(p):
+                            snr_dl = load_pt_loader(p, batch_size=bs, shuffle=False)
+                            r = self._eval_loader(algorithm, snr_dl)
+                            eval_extra["snr_curve"][str(snr)] = {
+                                "accuracy": r["accuracy"],
+                                "macro_f1": r["macro_f1"],
+                                "kappa": r["kappa"],
+                            }
 
-                pred = predictions.detach().argmax(dim=1)
-                self.trg_pred_labels = np.append(self.trg_pred_labels, pred.cpu().numpy())
-                self.trg_true_labels = np.append(self.trg_true_labels, labels.data.cpu().numpy())
+                peak_vram_mb = (
+                    round(torch.cuda.max_memory_allocated(0) / (1024 * 1024), 1)
+                    if torch.cuda.is_available() and "cuda" in str(self.device)
+                    else 0.0
+                )
+                wall_sec = round(time.time() - t0, 2)
 
-        self.trg_loss = torch.tensor(total_loss_).mean() if total_loss_ else torch.tensor(0.0)
+                run_payload = {
+                    "backbone": self.backbone,
+                    "da_method": self.da_method,
+                    "mode": (
+                        "target_supervised" if self.hparams["target_supervised"]
+                        else ("source_only" if self.hparams["no_adapt"] else "cotmix")
+                    ),
+                    "seed": seed,
+                    "hparams": dict(self.hparams),
+                    "num_params": n_params,
+                    "ckpt_size_mb": ckpt_size_mb,
+                    "peak_vram_mb": peak_vram_mb,
+                    "train_time_sec": wall_sec,
+                    "best_epoch": best_epoch,
+                    "best_val_noisy_f1": round(best_val_f1, 4),
+                    "test_clean": test_clean_res,
+                    "test_noisy": test_noisy_res,
+                    **eval_extra,
+                    "history": history,
+                }
+                res_json_path = os.path.join(self.scenario_log_dir, "run_result.json")
+                with open(res_json_path, "w", encoding="utf-8") as f:
+                    json.dump(run_payload, f, indent=2)
+
+                evidence_out = getattr(self.args, "evidence_out", None)
+                if evidence_out:
+                    os.makedirs(os.path.dirname(evidence_out), exist_ok=True)
+                    with open(evidence_out, "w", encoding="utf-8") as f:
+                        json.dump(run_payload, f, indent=2)
+
+                self.logger.debug(
+                    f"[TEST] clean_f1={test_clean_res['macro_f1']:.2f}% | "
+                    f"noisy_f1={test_noisy_res['macro_f1']:.2f}% (acc={test_noisy_res['accuracy']:.2f}%) | "
+                    f"esc50_f1={eval_extra.get('test_esc50', {}).get('macro_f1', 0.0):.2f}% | "
+                    f"time={wall_sec}s | vram={peak_vram_mb}MB"
+                )
+                all_run_results.append(run_payload)
+
+                # Free GPU cache between runs
+                del algorithm
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+        return all_run_results
 
     def get_configs(self):
-        dataset_class = get_dataset_class(self.dataset)
-        hparams_class = get_hparams_class(self.dataset)
-        return dataset_class(), hparams_class()
+        return get_dataset_class(self.dataset)(), get_hparams_class(self.dataset)()
 
     def load_data(self, src_id, trg_id):
         self.src_train_dl, self.src_test_dl = data_generator(
@@ -217,76 +350,11 @@ class cross_domain_trainer(object):
         self.trg_train_dl, self.trg_test_dl = data_generator(
             self.data_path, trg_id, self.dataset_configs, self.hparams
         )
+        bs = int(self.hparams["batch_size"])
+        val_noisy_path = os.path.join(self.data_path, f"val_{trg_id}.pt")
+        val_clean_path = os.path.join(self.data_path, f"val_{src_id}.pt")
+        self.val_noisy_dl = load_pt_loader(val_noisy_path, batch_size=bs) if os.path.exists(val_noisy_path) else None
+        self.val_clean_dl = load_pt_loader(val_clean_path, batch_size=bs) if os.path.exists(val_clean_path) else None
 
     def create_save_dir(self):
-        if not os.path.exists(self.save_dir):
-            os.makedirs(self.save_dir, exist_ok=True)
-
-    def calc_results_per_run(self):
-        self.acc, self.f1 = _calc_metrics(
-            self.trg_pred_labels, self.trg_true_labels, self.scenario_log_dir,
-            self.home_path, self.dataset_configs.class_names
-        )
-        self.logger.debug(f"Accuracy: {self.acc:.2f}% \t F1: {self.f1:.2f}%")
-
-        if self.is_sweep:
-            self.src_risk = calculate_risk(self.algorithm, self.src_test_dl, self.device)
-            self.trg_risk = 0
-            self.dev_risk = calc_dev_risk(
-                self.algorithm, self.src_train_dl, self.trg_train_dl, self.src_test_dl,
-                self.dataset_configs, self.device
-            )
-            df = pd.DataFrame(columns=["acc", "f1", "src_risk", "trg_risk", "dev_risk"])
-            df.loc[0] = [self.acc, self.f1, self.src_risk, self.trg_risk, self.dev_risk]
-            run_metrics = {
-                'accuracy': self.acc, 'f1_score': self.f1,
-                'src_risk': self.src_risk, 'trg_risk': self.trg_risk, 'dev_risk': self.dev_risk
-            }
-        else:
-            run_metrics = {'accuracy': self.acc, 'f1_score': self.f1}
-            df = pd.DataFrame(columns=["acc", "f1"])
-            df.loc[0] = [self.acc, self.f1]
-
-        for (key, val) in run_metrics.items():
-            self.metrics[key].append(val)
-
-        scores_save_path = os.path.join(self.home_path, self.scenario_log_dir, "scores.xlsx")
-        df.to_excel(scores_save_path, index=False)
-        self.results_df = df
-
-    def calc_overall_results(self):
-        exp = self.exp_log_dir
-        if self.is_sweep:
-            results = pd.DataFrame(columns=["scenario", "acc", "f1", "src_risk", "trg_risk", "dev_risk"])
-        else:
-            results = pd.DataFrame(columns=["scenario", "acc", "f1"])
-
-        scenarios_list = os.listdir(exp)
-        scenarios_list = [i for i in scenarios_list if "_to_" in i]
-        scenarios_list.sort()
-
-        for scenario in scenarios_list:
-            scenario_dir = os.path.join(exp, scenario)
-            score_file = os.path.join(scenario_dir, 'scores.xlsx')
-            if os.path.exists(score_file):
-                scores = pd.read_excel(score_file)
-                scores.insert(0, 'scenario', '_'.join(scenario.split('_')[:-2]))
-                results = pd.concat([results, scores], ignore_index=True)
-
-        if len(results) > 0:
-            avg_results = results.groupby('scenario').mean(numeric_only=True)
-            std_results = results.groupby('scenario').std(numeric_only=True)
-
-            allover_avg = pd.DataFrame([avg_results.mean(numeric_only=True)], index=["mean"], columns=avg_results.columns)
-            avg_results = pd.concat([avg_results, allover_avg])
-
-            allover_std = pd.DataFrame([std_results.mean(numeric_only=True)], index=["mean"], columns=std_results.columns)
-            std_results = pd.concat([std_results, allover_std])
-
-            self.averages_results_df = avg_results
-            self.std_results_df = std_results
-
-            report_save_path_avg = os.path.join(exp, "Average_results.xlsx")
-            report_save_path_std = os.path.join(exp, "std_results.xlsx")
-            avg_results.to_excel(report_save_path_avg)
-            std_results.to_excel(report_save_path_std)
+        os.makedirs(self.save_dir, exist_ok=True)

@@ -1,15 +1,15 @@
-name: AI Model CI Pipeline (Test & Quality)
+name: AI Model CI Pipeline (ONNX Serving, Test & Security)
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "feature/audio-backbones" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
   code-quality-and-test:
-    name: Lint & Unit Tests
+    name: Lint, AI System Tests & Red-Team Security
     runs-on: ubuntu-latest
 
     steps:
@@ -27,23 +27,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsndfile1 ffmpeg
 
-      - name: Install Dependencies
+      - name: Install Lean ONNX Production & Test Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
           pip install pytest httpx flake8
 
       - name: Lint Code with Flake8
         run: |
-          # Stop build if there are Python syntax errors or undefined names
-          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics --exclude=.git,__pycache__,wandb,experiments_logs
-          # Exit-zero treats all other warnings as non-fatal
-          flake8 . --count --exit-zero --max-complexity=15 --max-line-length=127 --statistics --exclude=.git,__pycache__,wandb,experiments_logs
+          flake8 app/ export.py --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 app/ export.py --count --exit-zero --max-complexity=15 --max-line-length=127 --statistics
 
-      - name: Run Automated Pytest
+      - name: Run Automated Pytest (System AI + Red-Team Security)
         env:
           DEVICE: cpu
-          BACKBONE: cnn
+          BACKBONE: audiocnn
+          MODEL_PATH: models/checkpoints/music_cotmix_prod.onnx
         run: |
-          python -m pytest tests/ -v
+          python -m pytest tests/ -v --junitxml=junit.xml

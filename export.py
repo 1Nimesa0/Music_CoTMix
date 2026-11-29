@@ -1,101 +1,152 @@
 """
-Export Utility for Cross-Environment Music Model.
-Converts PyTorch checkpoint into TorchScript (.pt) and ONNX (.onnx) formats
-for high-performance edge and production serving.
+Production ONNX Export & Numerical Parity Verification Utility (`export.py`).
+
+Exports any trained AudioBackbone (`encoder + classifier`) to ONNX (opset 14)
+with spectrogram input [B, 1, F, T] -> logits [B, 10], writes accompanying
+metadata JSON (`*.meta.json`) recording frontend parameters and class names,
+and verifies numerical parity against PyTorch (< 1e-4 max absolute difference).
 """
 
-import os
 import argparse
+import json
+import os
+import sys
+
+import numpy as np
+import onnxruntime as ort
 import torch
+
 from configs.data_model_configs import MusicGenre
-from models.models import DinoV3, classifier
+from models.models import classifier, get_backbone_class
 
 
-class CompleteMusicModel(torch.nn.Module):
-    def __init__(self, configs):
-        super(CompleteMusicModel, self).__init__()
-        self.feature_extractor = DinoV3(configs)
-        self.classifier = classifier(configs)
+class SpectrogramToLogits(torch.nn.Module):
+    """Wraps backbone.encode + classifier for clean ONNX export without STFT ops."""
 
-    def forward(self, x):
-        feat = self.feature_extractor(x)
-        logits = self.classifier(feat)
-        return logits
+    def __init__(self, feature_extractor, cls_head):
+        super().__init__()
+        self.feature_extractor = feature_extractor
+        self.classifier = cls_head
+
+    def forward(self, spec: torch.Tensor) -> torch.Tensor:
+        feat = self.feature_extractor.encode(spec)
+        return self.classifier(feat)
 
 
-def export_artifacts(checkpoint_path="models/checkpoints/music_cotmix_dinov3.pt",
-                     output_dir="models/checkpoints"):
-    configs = MusicGenre()
-    model = CompleteMusicModel(configs)
+def export_onnx(
+    backbone_name: str,
+    checkpoint_path: str,
+    output_dir: str = "models/checkpoints",
+    output_name: str = "music_cotmix_prod",
+    parity_out: str = "docs/report/evidence/E9/onnx_parity.json",
+):
+    cfg = MusicGenre()
+    cfg.pretrained = False
+    fe = get_backbone_class(backbone_name)(cfg).eval()
+    cls = classifier(cfg, feature_dim=fe.feature_dim).eval()
 
-    if os.path.exists(checkpoint_path):
-        print(f"[Export] Loading weights from '{checkpoint_path}'...")
-        ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-        state_dict = ckpt.get("model_dict", ckpt)
-        fe_dict = {}
-        cls_dict = {}
-        for k, v in state_dict.items():
-            if k.startswith("feature_extractor."):
-                fe_dict[k.replace("feature_extractor.", "")] = v
-            elif k.startswith("classifier."):
-                cls_dict[k.replace("classifier.", "")] = v
-            elif k.startswith("0."):
-                fe_dict[k.replace("0.", "")] = v
-            elif k.startswith("1."):
-                cls_dict[k.replace("1.", "")] = v
-            else:
-                fe_dict[k] = v
+    if not os.path.exists(checkpoint_path):
+        raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
-        if fe_dict:
-            model.feature_extractor.load_state_dict(fe_dict, strict=False)
-        if cls_dict:
-            model.classifier.load_state_dict(cls_dict, strict=False)
-    else:
-        print(f"[Export] Warning: '{checkpoint_path}' not found. Exporting base initialized model.")
+    print(f"[Export] Loading checkpoint '{checkpoint_path}' for backbone '{backbone_name}'...")
+    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    state_dict = ckpt.get("model_dict", ckpt)
 
-    model.eval()
+    fe_dict, cls_dict = {}, {}
+    for k, v in state_dict.items():
+        if k.startswith("feature_extractor."):
+            fe_dict[k[len("feature_extractor.") :]] = v
+        elif k.startswith("classifier."):
+            cls_dict[k[len("classifier.") :]] = v
+        elif k.startswith("network.0."):
+            fe_dict[k[len("network.0.") :]] = v
+        elif k.startswith("network.1."):
+            cls_dict[k[len("network.1.") :]] = v
+
+    missing_fe, unexpected_fe = fe.load_state_dict(fe_dict, strict=False)
+    missing_cls, unexpected_cls = cls.load_state_dict(cls_dict, strict=False)
+    print(f"[Export] Loaded weights (missing_fe={len(missing_fe)}, missing_cls={len(missing_cls)})")
+
+    wrapper = SpectrogramToLogits(fe, cls).eval()
+
+    # Create deterministic dummy waveform and pass through exact PyTorch frontend
+    torch.manual_seed(42)
+    dummy_wav = torch.randn(1, 131072, dtype=torch.float32)
+    with torch.no_grad():
+        dummy_spec = fe.extract_spectrogram(dummy_wav)
+        pt_logits = wrapper(dummy_spec).numpy()
+
     os.makedirs(output_dir, exist_ok=True)
+    onnx_path = os.path.join(output_dir, f"{output_name}.onnx")
+    meta_path = os.path.join(output_dir, f"{output_name}.meta.json")
 
-    dummy_input = torch.randn(1, 1, 128, 256, dtype=torch.float32)
+    print(f"[Export] Exporting ONNX graph (input shape={tuple(dummy_spec.shape)}) -> '{onnx_path}'...")
+    torch.onnx.export(
+        wrapper,
+        dummy_spec,
+        onnx_path,
+        export_params=True,
+        opset_version=14,
+        do_constant_folding=True,
+        input_names=["spectrogram"],
+        output_names=["logits"],
+        dynamic_axes={"spectrogram": {0: "batch_size"}, "logits": {0: "batch_size"}},
+        dynamo=False,
+    )
 
-    # 1. Export TorchScript (No extra dependencies needed)
-    ts_path = os.path.join(output_dir, "music_cotmix_dinov3.torchscript.pt")
-    try:
-        print(f"[Export] Tracing model to TorchScript: '{ts_path}'...")
-        traced_model = torch.jit.trace(model, dummy_input)
-        traced_model.save(ts_path)
-        print(f"[Export] TorchScript successfully saved: {ts_path} ({os.path.getsize(ts_path)/(1024*1024):.2f} MB)")
-    except Exception as e:
-        print(f"[Export] TorchScript export skipped: {e}")
+    # Verify strict numerical parity with ONNX Runtime
+    sess = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+    ort_logits = sess.run(None, {"spectrogram": dummy_spec.numpy()})[0]
+    max_abs_diff = float(np.max(np.abs(pt_logits - ort_logits)))
+    mean_abs_diff = float(np.mean(np.abs(pt_logits - ort_logits)))
+    onnx_size_mb = round(os.path.getsize(onnx_path) / (1024 * 1024), 2)
+    parity_pass = max_abs_diff < 1e-4
 
-    # 2. Export ONNX (if onnx package is installed)
-    onnx_path = os.path.join(output_dir, "music_cotmix_dinov3.onnx")
-    try:
-        import onnx
-        print(f"[Export] Exporting ONNX graph: '{onnx_path}'...")
-        torch.onnx.export(
-            model,
-            dummy_input,
-            onnx_path,
-            export_params=True,
-            opset_version=14,
-            do_constant_folding=True,
-            input_names=['mel_spectrogram'],
-            output_names=['logits'],
-            dynamic_axes={'mel_spectrogram': {0: 'batch_size'}, 'logits': {0: 'batch_size'}}
-        )
-        print(f"[Export] ONNX successfully saved: {onnx_path} ({os.path.getsize(onnx_path)/(1024*1024):.2f} MB)")
-    except ImportError:
-        print(f"[Export] Notice: 'onnx' package not installed. Skipping ONNX file generation.")
-        print(f"         Run `pip install onnx` if ONNX runtime is required.")
-    except Exception as e:
-        print(f"[Export] ONNX export failed: {e}")
+    fe_front = fe.frontend
+    meta = {
+        "backbone": backbone_name,
+        "model_version": f"cotmix-{backbone_name.lower()}-onnx-v2.0.0",
+        "class_names": cfg.class_names,
+        "onnx_file": os.path.basename(onnx_path),
+        "onnx_size_mb": onnx_size_mb,
+        "input_shape": list(dummy_spec.shape),
+        "frontend": {
+            "sample_rate": fe_front.sample_rate,
+            "n_fft": fe_front.n_fft,
+            "hop_length": fe_front.hop_length,
+            "n_mels": fe_front.n_mels,
+            "target_frames": fe_front.target_frames,
+            "norm_mode": fe_front.norm_mode,
+        },
+        "parity": {
+            "max_abs_diff": max_abs_diff,
+            "mean_abs_diff": mean_abs_diff,
+            "threshold": 1e-4,
+            "passed": parity_pass,
+        },
+    }
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
+
+    if parity_out:
+        os.makedirs(os.path.dirname(parity_out), exist_ok=True)
+        with open(parity_out, "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=2)
+
+    print(
+        f"[Export] ONNX saved ({onnx_size_mb:.2f} MB) | max_abs_diff={max_abs_diff:.2e} | "
+        f"parity={'PASS' if parity_pass else 'FAIL'}"
+    )
+    if not parity_pass:
+        sys.exit(1)
+    return onnx_path, meta_path
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Export CoTMix DinoV3 model")
-    parser.add_argument("--checkpoint", default="models/checkpoints/music_cotmix_dinov3.pt", type=str)
+    parser = argparse.ArgumentParser(description="Export winning AudioBackbone to ONNX with parity check")
+    parser.add_argument("--backbone", required=True, type=str)
+    parser.add_argument("--checkpoint", required=True, type=str)
     parser.add_argument("--output_dir", default="models/checkpoints", type=str)
+    parser.add_argument("--output_name", default="music_cotmix_prod", type=str)
     args = parser.parse_args()
-
-    export_artifacts(args.checkpoint, args.output_dir)
+    export_onnx(args.backbone, args.checkpoint, args.output_dir, args.output_name)
