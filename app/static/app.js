@@ -256,6 +256,7 @@
   }
 
   let sourceVersion = 0;
+  let predictionController;
   let labVersion = 0;
   function clearLab() {
     labVersion++;
@@ -266,6 +267,7 @@
   }
   function changeSource() {
     sourceVersion++;
+    predictionController?.abort();
     state.lastPrediction = null;
     state.waveformPeaks = null;
     $("result-card").classList.remove("complete", "running");
@@ -822,6 +824,54 @@
     return { cls: "badge badge-danger", label: t("gateFallbackLabel"), advice: t("gateFallbackAdvice"), color: "#f43f5e" };
   }
 
+  async function* predictionEvents(res) {
+    if (!res.headers.get("content-type")?.includes("application/x-ndjson")) {
+      yield await res.json();
+      return;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = "";
+    try {
+      while (true) {
+        const {value, done} = await reader.read();
+        pending += decoder.decode(value, {stream: !done});
+        const lines = pending.split("\n");
+        pending = lines.pop();
+        for (const line of lines) if (line.trim()) yield JSON.parse(line);
+        if (done) break;
+      }
+      if (pending.trim()) yield JSON.parse(pending);
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  async function loadExplanation(events, data, signal, historyId) {
+    try {
+      const {value} = await events.next();
+      if (signal.aborted || state.lastPrediction !== data) return;
+      if (value?.stage !== "xai") throw new Error("Missing XAI");
+      Object.assign(data, value);
+    } catch {
+      if (signal.aborted || state.lastPrediction !== data) return;
+      data.stage = "xai_error";
+    } finally {
+      await events.return();
+    }
+    if (signal.aborted || state.lastPrediction !== data) return;
+    renderDecision(data);
+    renderFeatures(data);
+    if (data.stage === "xai") {
+      const list = getHistory();
+      const item = list.find(record => record.id === historyId);
+      if (item) {
+        item.explainability = data.explainability;
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+      }
+    }
+  }
+
   window.executePrediction = async function () {
     if (state.isPredicting) return;
 
@@ -849,6 +899,9 @@
     const statusPill = $("status-pill-badge");
 
     const version = sourceVersion;
+    predictionController?.abort();
+    predictionController = new AbortController();
+    const {signal} = predictionController;
     $("result-card").classList.add("running");
     state.isPredicting = true;
     btn.disabled = true;
@@ -869,9 +922,9 @@
           if (fileToSend) {
             const fd = new FormData();
             fd.append("file", fileToSend);
-            res = await fetch("/predict?include_spectrogram=true", { method: "POST", body: fd });
+            res = await fetch("/predict?stream_xai=true", { method: "POST", signal, body: fd });
           } else {
-            res = await fetch(`/sample-predict/${presetGenre}?include_spectrogram=true`, { method: "POST" });
+            res = await fetch(`/sample-predict/${presetGenre}?stream_xai=true`, { method: "POST", signal });
           }
 
           if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
@@ -884,13 +937,19 @@
             throw new Error(errJson.detail || "HTTP " + res.status);
           }
 
-          const data = await res.json();
+          const events = predictionEvents(res);
+          const {value: data} = await events.next();
           if (version !== sourceVersion) return;
           if (data.error) throw new Error(data.error);
 
           state.lastPrediction = data;
           renderPredictionResult(data);
-          saveHistoryRecord(data);
+          const historyId = saveHistoryRecord(data);
+          if (data.stage === "prediction") {
+            void loadExplanation(events, data, signal, historyId);
+          } else {
+            await events.return();
+          }
 
           const confPct = ((data.confidence || 0) * 100).toFixed(1);
           showToast(
@@ -1036,7 +1095,7 @@
     }
     $("decision-rank").textContent = parts.join(" ");
     if (!bands.length) {
-      $("decision-signal").textContent = t("whyRestart");
+      $("decision-signal").textContent = t(data.stage === "prediction" ? "whyLoading" : "whyUnavailable");
       return;
     }
     const hz = band => band.low_hz + "–" + band.high_hz + " Hz";
@@ -1127,7 +1186,11 @@
       : data.top_predictions || [];
     renderProbBars($("probability-list"), list);
 
-    // Spectrogram & XAI
+    renderFeatures(data);
+  }
+
+  function renderFeatures(data) {
+    $("spec-meta-badge").textContent = data.stage === "prediction" ? t("whyLoading") : "—";
     drawSpectrogram($("main-spec-canvas"), data.spectrogram_preview);
     if (data.spectrogram_preview) {
       $("spec-meta-badge").textContent = `${data.spectrogram_preview.duration_s}s • ${(data.spectrogram_preview.sr / 1000).toFixed(0)} kHz`;
@@ -1394,6 +1457,7 @@
     list.unshift(record);
     localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 100)));
     renderAllHistoryViews();
+    return record.id;
   }
 
   function populateHistoryGenreFilter() {

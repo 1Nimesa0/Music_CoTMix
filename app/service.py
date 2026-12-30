@@ -12,6 +12,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from math import gcd
@@ -105,6 +106,7 @@ class MusicGenrePredictor:
         self.feature_extractor = "onnx_encoder_uninitialized"
         self.classifier = _OnnxClassifierProxy()
 
+        self._run_lock = threading.Lock()
         self._load_weights()
         if self.ort_session is not None:
             dims = self.ort_session.get_inputs()[0].shape
@@ -178,7 +180,9 @@ class MusicGenrePredictor:
         if os.path.exists(path):
             try:
                 sess_opts = ort.SessionOptions()
-                sess_opts.intra_op_num_threads = int(os.getenv("ORT_THREADS", "2"))
+                sess_opts.intra_op_num_threads = 1 if os.getenv("RENDER") else int(os.getenv("ORT_THREADS", "2"))
+                sess_opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+                sess_opts.enable_cpu_mem_arena = False
                 sess_opts.inter_op_num_threads = 1
                 self.ort_session = ort.InferenceSession(
                     path, sess_options=sess_opts, providers=["CPUExecutionProvider"]
@@ -295,13 +299,18 @@ class MusicGenrePredictor:
                 return select(len(f), f.samplerate, read)
         except (sf.SoundFileError, OSError):
             # Retain the existing decoder for codecs unsupported by libsndfile.
+            if hasattr(source, "read"):
+                source.seek(0)
+                source = source.read()
             segment = self.decode_mono_16k(source, sr=sr)
             return AudioWindows([segment], [None], len(segment) / self.target_sr)
 
     def preprocess_audio(self, audio_data, sr=None, *, multi=False):
         if multi:
             windows = self.windows(audio_data, sr)
-            specs, info = zip(*(self._spectrum(x) for x in windows.segments))
+            middle = len(windows.segments) // 2
+            specs, info = zip(*(self._spectrum(x, features=i == middle)
+                                for i, x in enumerate(windows.segments)))
             representative = dict(info[len(info) // 2])
             representative["starts"] = windows.starts
             representative["duration"] = windows.duration
@@ -309,7 +318,7 @@ class MusicGenrePredictor:
             return np.concatenate(specs), representative
         return self._spectrum(self.decode_mono_16k(audio_data, sr=sr))
 
-    def _spectrum(self, y_seg):
+    def _spectrum(self, y_seg, *, features=True):
         """
         Ultra-fast (<15 ms) pure NumPy/SciPy audio preprocessing matching LogMelFrontend.
         Returns (spec [1, 1, F, T] float32, explainability dict).
@@ -342,7 +351,7 @@ class MusicGenrePredictor:
             spec = spec[:, : self.target_frames]
 
         tensor = spec[np.newaxis, np.newaxis, :, :].astype(np.float32)
-        explainability = self._extract_fast_explainability(power_spec, spec)
+        explainability = self._extract_fast_explainability(power_spec, spec) if features else {}
         return tensor, explainability
 
     def _extract_fast_explainability(self, power_spec: np.ndarray, log_mel_np: np.ndarray) -> dict:
@@ -417,7 +426,7 @@ class MusicGenrePredictor:
                 continue
             changed = specs.copy()
             changed[:, :, mask, :] = specs[:, :, mask, :].mean(axis=-1, keepdims=True)
-            raw = np.concatenate([self.ort_session.run(None, {self.input_name: s[None]})[0]
+            raw = np.concatenate([self._infer(s[None])
                                   for s in changed])
             z = np.asarray(self.classifier.forward(raw / self.temperature)).reshape(-1, len(probs))
             after = (_softmax(z.mean(0)) if self.aggregation == "logits"
@@ -442,7 +451,7 @@ class MusicGenrePredictor:
         # persistent spectral coloration. Both are sensitivity tests on Log-Mel.
         for key, axis in (("accents", 2), ("tone", 3)):
             changed = spec - .7 * (spec.mean(axis=axis, keepdims=True) - spec.mean())
-            raw = self.ort_session.run(None, {self.input_name: changed})[0]
+            raw = self._infer(changed)
             z = logits.copy()
             z[index] = np.asarray(self.classifier.forward(raw / self.temperature)).reshape(-1,len(probs))[0]
             after = (_softmax(z.mean(0)) if self.aggregation == "logits"
@@ -451,24 +460,36 @@ class MusicGenrePredictor:
                                         drop=round(float(probs[winner]-after[winner]),6))
         return result
 
+    def _infer(self, batch):
+        # Bound ONNX workspace to one pass. Never hold this lock during network I/O.
+        with self._run_lock:
+            return self.ort_session.run(None, {self.input_name: batch})[0]
+
     def predict(self, audio_input, sr=None, include_spectrogram: bool = False):
+        stages = self.predict_stages(audio_input, sr, include_spectrogram)
+        first = next(stages)
+        return next(stages, first)
+
+    def predict_stages(self, audio_input, sr=None, include_spectrogram=True):
         """Score one track, aggregating independently classified windows."""
         t0 = time.time()
         try:
             spec_np, explain_info = self.preprocess_audio(audio_input, sr=sr, multi=True)
+            del audio_input
         except Exception as e:
-            return {
+            yield {
                 "status": "FALLBACK",
                 "error": f"Audio preprocessing failed: {str(e)}",
                 "model_version": self.model_version,
                 "latency_ms": round((time.time() - t0) * 1000, 2),
             }
+            return
 
         if self.ort_session is not None:
             if hasattr(spec_np, "detach"):
                 spec_np = spec_np.detach().cpu().numpy().astype(np.float32)
             raw_logits = np.concatenate([
-                self.ort_session.run(None, {self.input_name: spec[None]})[0]
+                self._infer(spec[None])
                 for spec in spec_np
             ])
         else:
@@ -591,7 +612,10 @@ class MusicGenrePredictor:
                 "description": "Các đặc trưng này hỗ trợ mô hình phân biệt màu sắc âm thanh, biến thiên theo thời gian và nội dung cao độ. Đây là mô tả nhóm đặc trưng, không phải bằng chứng nhân quả.",
             },
         }
+        yield response
         if include_spectrogram:
+            decision = decision.copy()
+            response = {**response, "explainability": {**response["explainability"], "decision": decision}}
             spec_arr = spec_np.detach().cpu().numpy() if hasattr(spec_np, "detach") else np.asarray(spec_np)
             response["spectrogram_preview"] = self._build_spectrogram_preview(spec_arr[len(spec_arr)//2, 0])
             if self.ort_session is not None:
@@ -600,4 +624,4 @@ class MusicGenrePredictor:
                     spec_arr, explain_info, int(np.argmax(decision["window_gaps"])),
                     logits, top_idx, runner, probs)
                 response["latency_ms"] = round((time.time() - t0) * 1000, 2)
-        return response
+            yield response

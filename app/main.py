@@ -5,6 +5,9 @@ real-time cross-environment acoustic simulation, and a modular offline-capable W
 """
 
 import base64
+import ctypes
+import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -13,9 +16,13 @@ from typing import Optional
 import psutil
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+
+if os.getenv("RENDER"):
+    for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+        os.environ[name] = "1"
 
 from app.acoustic_sim import (
     SUPPORTED_PROFILES,
@@ -185,26 +192,59 @@ def system_info():
     }
 
 
+# Return freed native FFT and ONNX buffers to the OS on Linux/glibc.
+_trim = getattr(ctypes.CDLL(None), "malloc_trim", None) if os.name == "posix" else None
+
+
+async def _prediction(source, metadata, include_spectrogram, stream_xai):
+    global _PREDICTION_COUNT
+    predictor = get_predictor()
+    if not stream_xai:
+        result = await run_in_threadpool(predictor.predict, source, None, include_spectrogram)
+        _PREDICTION_COUNT += 1
+        return JSONResponse({**result, **metadata})
+
+    stages = predictor.predict_stages(source)
+    first = await run_in_threadpool(next, stages)
+    _PREDICTION_COUNT += 1
+
+    async def events():
+        try:
+            yield json.dumps(dict(stage="prediction", **first, **metadata)) + "\n"
+            if "error" in first:
+                return
+            try:
+                full = await run_in_threadpool(next, stages, None)
+                payload = dict(stage="xai", explainability=full["explainability"],
+                               spectrogram_preview=full["spectrogram_preview"],
+                               total_ms=full["latency_ms"])
+                line = json.dumps(payload, allow_nan=False)
+            except Exception:
+                logging.exception("XAI failed after prediction")
+                line = json.dumps(dict(stage="xai_error"))
+            yield line + "\n"
+        finally:
+            stages.close()
+            if _trim:
+                await run_in_threadpool(_trim, 0)
+
+    return StreamingResponse(events(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
+
+
 @app.post("/predict", tags=["Inference"])
 async def predict_genre(
     file: UploadFile = File(...),
     include_spectrogram: bool = Query(False),
+    stream_xai: bool = Query(False),
 ):
-    """Predicts music genre from user-uploaded audio file (WAV, MP3, OGG, FLAC, WEBM, M4A)."""
-    global _PREDICTION_COUNT
-    p = get_predictor()
+    """Return one JSON result or stream prediction then XAI as NDJSON."""
     clean_name = _validate_upload_ext(file.filename)
-
     try:
-        audio_bytes = await file.read()
-        if len(audio_bytes) < 100:
+        if file.size is not None and file.size < 100:
             raise ValueError("Tệp âm thanh quá ngắn hoặc không có dữ liệu.")
-        result = await run_in_threadpool(
-            p.predict, audio_bytes, None, include_spectrogram
-        )
-        result["filename"] = clean_name or "uploaded_audio.wav"
-        _PREDICTION_COUNT += 1
-        return JSONResponse(content=result)
+        return await _prediction(file.file, {"filename": clean_name or "uploaded_audio.wav"},
+                                 include_spectrogram, stream_xai)
     except HTTPException:
         raise
     except Exception as e:
@@ -222,19 +262,11 @@ def get_sample_audio(genre: str):
 async def predict_sample_audio(
     genre: str,
     include_spectrogram: bool = Query(False),
+    stream_xai: bool = Query(False),
 ):
-    """Instantly evaluates a bundled sample audio without uploading."""
-    global _PREDICTION_COUNT
-    p = get_predictor()
     sample_path, fname = _resolve_sample_path(genre)
-    result = await run_in_threadpool(
-        p.predict, sample_path, None, include_spectrogram
-    )
-    result["sample_genre"] = genre
-    result["filename"] = fname
-    result["audio_url"] = f"/samples/{genre.lower()}"
-    _PREDICTION_COUNT += 1
-    return JSONResponse(content=result)
+    metadata = dict(sample_genre=genre, filename=fname, audio_url=f"/samples/{genre.lower()}")
+    return await _prediction(sample_path, metadata, include_spectrogram, stream_xai)
 
 
 def _run_domain_simulation(
