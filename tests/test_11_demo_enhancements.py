@@ -32,8 +32,9 @@ class TestDemoEnhancements:
         assert resp.status_code == 200
         html = resp.text
         assert "Music DOMAIN AI" in html
-        for asset in ("/static/styles.css", "/static/i18n.js", "/static/app.js"):
-            assert asset in html
+        assert resp.headers["cache-control"] == "no-store"
+        for asset in ("/static/styles.css", "/static/studio.css", "/static/i18n.js", "/static/app.js"):
+            assert asset + "?v=" in html
             a_resp = client.get(asset)
             assert a_resp.status_code == 200
             assert len(a_resp.text) > 100

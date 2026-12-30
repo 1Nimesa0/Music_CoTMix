@@ -925,6 +925,143 @@
     }
   };
 
+  function setGateRange(low, high) {
+    const box = $("gate-meter").parentElement;
+    box.style.setProperty("--low", low + "%");
+    box.style.setProperty("--high", high + "%");
+    $("gate-label-unc").textContent = low + "%";
+    $("gate-label-ok").textContent = high + "%";
+    $("gate-meter").title = t("gateRange", {low, high});
+  }
+
+  function renderSound(data, d, a, b, point) {
+    const sound = d.sound;
+    const win = data.windows?.[sound?.window];
+    const panel = $("sound-evidence");
+    panel.classList.toggle("hidden", !win);
+    if (!win) return;
+    const v = sound.values;
+    const tone = t(v.brightness < 1200 ? "soundDark" : v.brightness > 1880 ? "soundBright" : "soundBalanced");
+    const dynamics = t(v.dynamics < 7.3 ? "soundEven" : v.dynamics > 13.6 ? "soundDynamic" : "soundModerate");
+    const number = x => x.toLocaleString(state.lang === "vi" ? "vi-VN" : "en-US");
+    const bass = number(v.bass);
+    const start = formatTime(win.start_s), end = formatTime(win.end_s);
+    $("sound-title").textContent = t("soundTitle",{a,b});
+    const play = $("sound-play");
+    play.hidden = win.start_s == null;
+    play.textContent = t("soundPlay",{start});
+    play.onclick = () => $("segments").children[sound.window]?.click();
+    const cards = $("sound-cards");
+    cards.replaceChildren();
+    function addCard(name, value, note) {
+      const item = document.createElement("article");
+      const heading = document.createElement("span");
+      const headline = document.createElement("strong");
+      const text = document.createElement("p");
+      heading.textContent = t(name);
+      headline.textContent = value;
+      text.textContent = note;
+      item.append(heading,headline,text);
+      cards.append(item);
+    }
+    addCard("soundRhythm", v.bpm ? t("soundBpm",{bpm:v.bpm}) : t("soundNoTempo"),
+      t(!v.bpm ? "soundUnsure" : v.pulse >= .45 ? "soundSteady" : "soundLoose"));
+    addCard("soundTone",tone,t("soundBass",{bass}));
+    addCard("soundEnergy",dynamics,t("soundRange",{db:number(v.dynamics)}));
+    const attrs = {pulse:"soundPulseAttr", brightness:"soundToneAttr", bass:"soundBassAttr", dynamics:"soundRangeAttr"};
+    const match = label => Object.keys(attrs).find(k => (k !== "pulse" || v.bpm) &&
+      sound.comparisons[k]?.closer === label.toLowerCase());
+    const support = match(a), alternative = match(b);
+    const reference = support ? t("soundMatch",{feature:t(attrs[support]),a,b}) :
+      alternative ? t("soundReference",{feature:t(attrs[alternative]),label:b}) : t("soundNoMatch");
+    $("sound-reference").textContent = reference;
+    const tests = $("sound-tests");
+    tests.replaceChildren();
+    const lines = Object.entries(sound.tests).map(([key, test]) => {
+      const other = capitalize(test.predicted_genre);
+      const flip = other !== a;
+      const change = t(key === "tone" ? "soundColor" : "soundAccents");
+      const message = t(flip ? "soundFlip" : Math.abs(test.drop)<.005 ? "soundStable" :
+        test.drop>0 ? "soundDrop" : "soundRise", {a,other,change,amount:point(test.drop)});
+      const p = document.createElement("p");
+      p.textContent = message;
+      tests.append(p);
+      return {message, score:(flip ? 2 : 0) + test.drop};
+    });
+    const rhythm = t(v.bpm ? "soundBpmShort" : "soundNoBpmShort",{bpm:v.bpm});
+    const best = lines.sort((x,y) => y.score-x.score)[0];
+    $("decision-rank").textContent = win.start_s == null ? reference :
+      t("soundIntro",{start,end,rhythm,tone,bass});
+    const reasons = [];
+    if (support || best.score < .005) reasons.push(reference);
+    if (best.score >= .005 || !support) reasons.push(best.message);
+    if (data.status !== "OK") {
+      reasons.push(t(new Set(data.windows.map(w=>w.genre)).size > 1 ? "soundMixed" : "soundWeak"));
+    }
+    $("decision-signal").textContent = reasons.join(" ");
+  }
+
+
+  function renderDecision(data) {
+    $("sound-evidence").classList.add("hidden");
+    const second = data.top_predictions?.[1];
+    const d = data.explainability?.decision ?? (second && {
+      runner_up: second.genre, gap: data.confidence - second.confidence, window_gaps: []
+    });
+    const bands = d?.bands || [];
+    $("decision-summary").classList.toggle("hidden", !d);
+    $("band-evidence").classList.toggle("hidden", !bands.length);
+    $("decision-summary").querySelector("a").classList.toggle("hidden", !bands.length);
+    $("band-results").replaceChildren();
+    $("decision-signal").textContent = "";
+    if (!d) return;
+    const a = data.predicted_genre, b = capitalize(d.runner_up);
+    const point = x => (Math.abs(x)*100).toLocaleString(state.lang === "vi" ? "vi-VN" : "en-US",
+      {minimumFractionDigits: 1, maximumFractionDigits: 1});
+    const windows = data.windows || [];
+    const n = windows.length;
+    const wins = windows.filter(w => w.genre.toLowerCase() === a.toLowerCase()).length;
+    const count = d.window_gaps.filter(g => g > 0).length;
+    const method = t(data.aggregation === "logits" ? "whyLogits" : "whyProbs");
+    $("decision-title").textContent = t("whyTitle", {a});
+    const rank = t(d.gap < .0005 ? "whyTie" : "whyRank", {a,b,gap:point(d.gap)});
+    const strongest = windows[d.window_gaps.indexOf(Math.max(...d.window_gaps))];
+    const parts = [rank];
+    if (n > 1) {
+      parts.push(t("whyVote",{a,wins,n}));
+      if (count && strongest?.start_s != null) {
+        parts.push(t("whyCompare",{a,b,count,n,method,
+          start:formatTime(strongest.start_s), end:formatTime(strongest.end_s)}));
+      }
+    }
+    $("decision-rank").textContent = parts.join(" ");
+    if (!bands.length) {
+      $("decision-signal").textContent = t("whyRestart");
+      return;
+    }
+    const hz = band => band.low_hz + "–" + band.high_hz + " Hz";
+    const best = bands.reduce((x,y) => x.gap_drop >= y.gap_drop ? x : y);
+    const changed = best.predicted_genre !== a.toLowerCase();
+    $("decision-signal").textContent = t(best.gap_drop < .0005 ? "whyNone" : changed ? "whyChange" : "whyDrop",
+      {a, hz:hz(best), label:capitalize(best.predicted_genre), delta:point(best.gap_drop)});
+    renderSound(data,d,a,b,point);
+    $("band-title").textContent = t("bandTitle", {a,b});
+    for (const band of bands) {
+      const card = document.createElement("article");
+      const title = document.createElement("strong");
+      const amount = document.createElement("b");
+      const result = document.createElement("p");
+      const drop = band.gap_drop;
+      card.classList.toggle("support", drop >= .0005);
+      title.textContent = hz(band);
+      amount.textContent = t(Math.abs(drop) < .0005 ? "bandSame" : drop > 0 ? "bandDown" : "bandUp",
+        {delta:point(drop)});
+      result.textContent = t("bandResult", {label:capitalize(band.predicted_genre)});
+      card.append(title,amount,result);
+      $("band-results").append(card);
+    }
+  }
+
   function renderPredictionResult(data) {
     $("result-card").classList.add("complete");
     $("xai-panel-card").classList.remove("hidden");
@@ -965,7 +1102,13 @@
     $("gate-status-badge").className = gate.cls;
     $("gate-status-badge").textContent = gate.label;
     $("gate-bar-fill").style.width = `${Math.min(100, Math.max(0, conf * 100))}%`;
-    $("gate-bar-fill").style.background = gate.color;
+    $("gate-bar-fill").style.color = gate.color;
+    if (data.thresholds) {
+      setGateRange(+((data.thresholds.low*100).toFixed(2)), +((data.thresholds.high*100).toFixed(2)));
+    }
+    $("gate-meter").setAttribute("aria-valuenow", confPct);
+    $("gate-meter").setAttribute("aria-valuetext", confPct + "% · " + gate.label + ". " + $("gate-meter").title);
+    renderDecision(data);
     $("gate-advice").textContent = gate.advice;
 
     $("domain-dot").className = "status-dot online";
@@ -1507,9 +1650,11 @@
 
       if (sys.confidence_threshold) {
         const okPct = Math.round(sys.confidence_threshold * 100);
-        const uncPct = Math.round((sys.uncertain_threshold || 0.6) * 100);
+        const uncPct = Math.round((sys.uncertain_threshold || 0.45) * 100);
         $("sys-thresh-ok").textContent = `${okPct}%`;
         $("sys-thresh-unc").textContent = `${uncPct}%–${okPct}%`;
+        if ($("sys-thresh-fb")) $("sys-thresh-fb").textContent = `${uncPct}%`;
+        if (!state.lastPrediction?.thresholds) setGateRange(uncPct, okPct);
       }
 
       if (notify) showToast(t("toastTelemetryUpdated"), "success", 2500);

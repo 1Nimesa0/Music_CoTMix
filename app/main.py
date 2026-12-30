@@ -69,11 +69,20 @@ def get_predictor() -> MusicGenrePredictor:
     global predictor
     if predictor is None:
         backbone = os.getenv("BACKBONE", "cnn").lower()
-        conf_thresh = float(os.getenv("CONFIDENCE_THRESHOLD", "0.80"))
+        env_conf = os.getenv("CONFIDENCE_THRESHOLD")
+        env_unc = os.getenv("UNCERTAIN_THRESHOLD")
+        path = serving_model_path()
+        # Existing Render services may still have the old dashboard defaults.
+        if (os.getenv("RENDER") == "true" and path in (None, "models/checkpoints/efficientat.onnx")
+                and (env_conf, env_unc) in {("0.80", None), ("0.80", "0.60"), ("0.65", "0.45")}):
+            env_conf = env_unc = None
+        conf_thresh = float(env_conf) if env_conf else None
+        unc_thresh = float(env_unc) if env_unc else None
         predictor = MusicGenrePredictor(
-            checkpoint_path=serving_model_path(),
+            checkpoint_path=path,
             backbone=backbone,
             confidence_threshold=conf_thresh,
+            uncertain_threshold=unc_thresh,
         )
         if predictor.ort_session is None:
             predictor = None
@@ -335,4 +344,9 @@ def serve_ui():
     index_path = TEMPLATES_DIR / "index.html"
     if not index_path.is_file():
         raise HTTPException(status_code=500, detail="Web UI template not found.")
-    return HTMLResponse(content=index_path.read_text(encoding="utf-8"))
+    html = index_path.read_text(encoding="utf-8")
+    for name in ("styles.css", "studio.css", "i18n.js", "app.js"):
+        url = f"/static/{name}"
+        revision = (STATIC_DIR / name).stat().st_mtime_ns
+        html = html.replace(f'"{url}"', f'"{url}?v={revision}"')
+    return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})

@@ -1,6 +1,8 @@
 {
   "backbone": "EfficientAT",
-  "model_version": "cotmix-efficientat-s0-onnx-v2.1.0",
+  "model_version": "cotmix-efficientat-rock-onnx-v2.6.0",
+  "temperature": 1.0,
+  "aggregation": "logits",
   "class_names": [
     "blues",
     "classical",
@@ -14,7 +16,7 @@
     "rock"
   ],
   "onnx_file": "efficientat.onnx",
-  "onnx_size_mb": 16.07,
+  "onnx_size_mb": 16.09,
   "input_shape": [
     1,
     1,
@@ -33,11 +35,27 @@
     "norm_mode": "log_efficientat"
   },
   "parity": {
-    "max_abs_diff": 4.649162292480469e-06,
-    "mean_abs_diff": 2.0921229406667408e-06,
+    "max_abs_diff": 3.838539123535156e-05,
+    "mean_abs_diff": 1.5056226629894809e-06,
     "threshold": 0.0001,
     "passed": true
   },
-  "temperature": 8,
-  "aggregation": "logits"
+  "confidence_threshold": 0.75,
+  "uncertain_threshold": 0.45,
+  "recommended_windows": 3,
+  "coefficients": {
+    "focus": 1.3072660276456265
+  },
+  "bias": [
+    -0.0,
+    0.0,
+    -0.0,
+    -0.0,
+    -0.0,
+    0.0,
+    -0.0,
+    0.0,
+    -0.0,
+    0.0
+  ]
 }

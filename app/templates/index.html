@@ -272,25 +272,30 @@
               <!-- 3-Tier Decision Gate Meter -->
               <div class="gate-box">
                 <div class="gate-top">
-                  <span style="font-size:12px;font-weight:700;" data-i18n="gateTitle">Decision Gate (Human-in-the-Loop)</span>
+                  <strong id="gate-title" data-i18n="gateTitle">Mức tin cậy</strong>
                   <span id="gate-status-badge" class="badge">--</span>
                 </div>
-                <div class="gate-bar-track">
+                <div id="gate-meter" class="gate-bar-track" role="meter" aria-labelledby="gate-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <div id="gate-bar-fill" class="gate-bar-fill"></div>
-                  <div class="gate-tick" style="left:60%" title="60% Uncertain threshold"></div>
-                  <div class="gate-tick" style="left:80%" title="80% OK threshold"></div>
+                  <i class="gate-tick gate-low"></i><i class="gate-tick gate-high"></i>
                 </div>
                 <div class="gate-ticks-labels mono">
                   <span>0%</span>
-                  <span>60% (FALLBACK)</span>
-                  <span>80% (OK)</span>
+                  <span id="gate-label-unc" class="gate-low"></span>
+                  <span id="gate-label-ok" class="gate-high"></span>
                   <span>100%</span>
                 </div>
                 <p id="gate-advice" class="gate-advice" data-i18n="gateWaitingAdvice">
-                  Chạy dự đoán để đánh giá mức độ tin cậy theo 3 ngưỡng an toàn (&lt;60%, 60–80%, ≥80%).
+                  Chạy dự đoán để đánh giá mức độ tin cậy theo 3 ngưỡng an toàn.
                 </p>
               </div>
 
+              <section id="decision-summary" class="decision-summary hidden">
+                <h4 id="decision-title"></h4>
+                <p id="decision-rank"></p>
+                <p id="decision-signal"></p>
+                <a href="#xai-panel-card" data-i18n="whyMore">Xem phân tích theo dải tần ↓</a>
+              </section>
               <!-- Softmax Probability Distribution (Top 3 / All 10 toggle) -->
               <div>
                 <div class="prob-header">
@@ -336,6 +341,23 @@
             <span id="model-badge" class="badge badge-brand mono"></span>
           </div>
 
+          <section id="sound-evidence" class="hidden">
+            <div class="sound-heading">
+              <h4 id="sound-title"></h4>
+              <button class="btn-secondary" type="button" id="sound-play"></button>
+            </div>
+            <div id="sound-cards"></div>
+            <p class="sound-note" id="sound-reference"></p>
+            <div id="sound-tests"></div>
+            <p class="sound-note" data-i18n="soundCaution"></p>
+          </section>
+          <details class="sound-details">
+          <summary data-i18n="soundDetails">Xem dải tần và phổ âm thanh</summary>
+          <section id="band-evidence" class="hidden">
+            <h4 id="band-title"></h4>
+            <p class="card-subtitle" data-i18n="bandMethod"></p>
+            <div id="band-results"></div>
+          </section>
           <div class="spec-layout">
             <!-- Spectrogram Canvas -->
             <div class="spec-frame">
@@ -410,6 +432,7 @@
               </p>
             </div>
           </div>
+          </details>
         </div>
 
         <!-- RECENT HISTORY QUICK STRIP -->
@@ -626,9 +649,9 @@
               <select id="history-genre-filter" class="select-input" onchange="renderAllHistoryViews()"></select>
               <select id="history-status-filter" class="select-input" onchange="renderAllHistoryViews()">
                 <option value="" data-i18n="filterAllStatus">Mọi Decision Gate</option>
-                <option value="OK">OK (≥80%)</option>
-                <option value="UNCERTAIN">UNCERTAIN (60–80%)</option>
-                <option value="FALLBACK">FALLBACK (&lt;60%)</option>
+                <option value="OK">OK</option>
+                <option value="UNCERTAIN">UNCERTAIN</option>
+                <option value="FALLBACK">FALLBACK</option>
               </select>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -737,16 +760,16 @@
           </div>
           <div class="grid-3">
             <div class="xai-feature-card">
-              <span class="badge badge-ok">OK ≥ <span id="sys-thresh-ok">80%</span></span>
-              <p class="xai-feature-desc" data-i18n="gateOkAdvice">Độ tin cậy đạt ngưỡng sản xuất (≥80%). Hệ thống tự động chấp nhận nhãn dự đoán.</p>
+              <span class="badge badge-ok">OK ≥ <span id="sys-thresh-ok">75%</span></span>
+              <p class="xai-feature-desc" data-i18n="gateOkAdvice">Mô hình nghiêng về thể loại này. Điểm cao vẫn có thể đi kèm dự đoán sai, nhất là khi có tiếng ồn.</p>
             </div>
             <div class="xai-feature-card">
-              <span class="badge badge-warn">UNCERTAIN <span id="sys-thresh-unc">60%–80%</span></span>
-              <p class="xai-feature-desc" data-i18n="gateUncertainAdvice">Độ tin cậy nằm trong vùng 60–80%. Khuyến nghị kiểm tra lại qua phổ âm thanh hoặc mẫu rõ hơn.</p>
+              <span class="badge badge-warn">UNCERTAIN <span id="sys-thresh-unc">45%–75%</span></span>
+              <p class="xai-feature-desc" data-i18n="gateUncertainAdvice">Hãy nghe lại các đoạn bên dưới và đối chiếu với những thể loại gần nhất.</p>
             </div>
             <div class="xai-feature-card">
-              <span class="badge badge-danger">FALLBACK &lt; 60%</span>
-              <p class="xai-feature-desc" data-i18n="gateFallbackAdvice">Độ tin cậy dưới 60% do nhiễu quá lớn hoặc pha trộn thể loại. Kích hoạt cơ chế an toàn FALLBACK.</p>
+              <span class="badge badge-danger">FALLBACK &lt; <span id="sys-thresh-fb">45%</span></span>
+              <p class="xai-feature-desc" data-i18n="gateFallbackAdvice">Mô hình chưa chắc chắn. Hãy thử bản thu rõ hơn hoặc một đoạn dài hơn.</p>
             </div>
           </div>
 

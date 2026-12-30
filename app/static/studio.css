@@ -135,3 +135,18 @@ button:focus-visible, canvas:focus-visible, [role="button"]:focus-visible {
   .hero-result { gap: 12px; }
   .gate-ticks-labels { font-size: 9px; }
 }
+
+/* Listening guide and optional technical details */
+.sound-heading { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+.sound-heading h4 { font-size:15px; margin:0; }
+#sound-play { font-size:13px; padding:8px 14px; color:var(--brand-primary); }
+#sound-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr)); gap:12px; margin:14px 0; }
+#sound-cards article { padding:16px; border:1px solid var(--border-subtle); border-radius:14px; background:var(--bg-inset); }
+#sound-cards span { color:var(--brand-primary); font-weight:700; font-size:12px; }
+#sound-cards strong { display:block; margin:6px 0; font-size:17px; line-height:1.35; }
+#sound-cards p, .sound-note, #sound-tests p { margin:0; color:var(--text-secondary); font-size:13px; line-height:1.55; }
+#sound-tests { background:var(--brand-soft); border-left:3px solid var(--brand-primary); padding:12px 16px; margin:12px 0; }
+#sound-tests p + p { margin-top:6px; }
+.sound-details { border-top:1px solid var(--border-subtle); padding-top:14px; }
+.sound-details summary { cursor:pointer; color:var(--brand-primary); font-weight:650; font-size:13px; }
+.sound-details[open] summary, .sound-details #band-evidence { margin-bottom:16px; }

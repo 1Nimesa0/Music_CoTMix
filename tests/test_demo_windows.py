@@ -77,3 +77,15 @@ class WindowTests(unittest.TestCase):
             self.assertEqual([w["start_s"] for w in payload[source]["windows"]],
                              [0., 10.904, 21.808])
         self.assertEqual(payload["clean"]["predicted_genre"], self.p.predict(self.wave)["predicted_genre"])
+
+    def test_metadata_calibrated_thresholds_and_explicit_override(self):
+        p_meta = MusicGenrePredictor(checkpoint_path="models/checkpoints/efficientat.onnx")
+        self.assertAlmostEqual(p_meta.confidence_threshold, 0.75, places=3)
+        self.assertAlmostEqual(p_meta.uncertain_threshold, 0.45, places=3)
+        p_override = MusicGenrePredictor(
+            checkpoint_path="models/checkpoints/efficientat.onnx",
+            confidence_threshold=0.80,
+            uncertain_threshold=0.60,
+        )
+        self.assertAlmostEqual(p_override.confidence_threshold, 0.80, places=3)
+        self.assertAlmostEqual(p_override.uncertain_threshold, 0.60, places=3)

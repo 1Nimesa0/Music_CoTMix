@@ -27,6 +27,7 @@ import scipy.fft
 import scipy.fftpack
 import scipy.signal
 import soundfile as sf
+from app.acoustic_explanation import describe
 
 DEFAULT_CLASSES = [
     "blues", "classical", "country", "disco", "hiphop",
@@ -68,12 +69,14 @@ class MusicGenrePredictor:
         checkpoint_path=None,
         backbone=None,
         device=None,
-        confidence_threshold=0.80,
-        uncertain_threshold=0.60,
+        confidence_threshold=None,
+        uncertain_threshold=None,
     ):
         self.device = device or os.getenv("DEVICE", "cpu")
-        self.confidence_threshold = float(confidence_threshold)
-        self.uncertain_threshold = float(uncertain_threshold)
+        self._explicit_conf_threshold = confidence_threshold
+        self._explicit_unc_threshold = uncertain_threshold
+        self.confidence_threshold = 0.80 if confidence_threshold is None else float(confidence_threshold)
+        self.uncertain_threshold = 0.60 if uncertain_threshold is None else float(uncertain_threshold)
         self.backbone_name = (backbone or os.getenv("BACKBONE", "audiocnn")).lower()
         self.class_names = list(DEFAULT_CLASSES)
 
@@ -109,8 +112,14 @@ class MusicGenrePredictor:
                 raise ValueError("ONNX input shape or label order does not match model metadata")
         self.temperature = float(self.model_meta.get("temperature", 1.))
         self.aggregation = self.model_meta.get("aggregation", "probabilities")
+        if self._explicit_conf_threshold is None and "confidence_threshold" in self.model_meta:
+            self.confidence_threshold = float(self.model_meta["confidence_threshold"])
+        if self._explicit_unc_threshold is None and "uncertain_threshold" in self.model_meta:
+            self.uncertain_threshold = float(self.model_meta["uncertain_threshold"])
         if not np.isfinite(self.temperature) or self.temperature <= 0:
             raise ValueError("Invalid temperature")
+        if not (0.0 < self.uncertain_threshold < self.confidence_threshold < 1.0):
+            raise ValueError("Invalid confidence gate thresholds")
         self._init_filterbanks()
 
     def _init_filterbanks(self):
@@ -296,6 +305,7 @@ class MusicGenrePredictor:
             representative = dict(info[len(info) // 2])
             representative["starts"] = windows.starts
             representative["duration"] = windows.duration
+            representative["segments"] = windows.segments
             return np.concatenate(specs), representative
         return self._spectrum(self.decode_mono_16k(audio_data, sr=sr))
 
@@ -397,6 +407,50 @@ class MusicGenrePredictor:
             "fmax_hz": int(self.target_sr // 2),
         }
 
+    def _band_evidence(self, specs, winner, runner, probs):
+        """Measure how flattening each band's time variation changes the top-two gap."""
+        centers = self.freq_weights[self.mel_basis.argmax(axis=1)]
+        evidence = []
+        for low, high in ((0, 250), (250, 2000), (2000, self.target_sr // 2)):
+            mask = (centers >= low) & (centers < high if low < 2000 else centers <= high)
+            if not mask.any():
+                continue
+            changed = specs.copy()
+            changed[:, :, mask, :] = specs[:, :, mask, :].mean(axis=-1, keepdims=True)
+            raw = np.concatenate([self.ort_session.run(None, {self.input_name: s[None]})[0]
+                                  for s in changed])
+            z = np.asarray(self.classifier.forward(raw / self.temperature)).reshape(-1, len(probs))
+            after = (_softmax(z.mean(0)) if self.aggregation == "logits"
+                     else np.mean([_softmax(row) for row in z], axis=0))
+            gap = float(after[winner] - after[runner])
+            evidence.append(dict(low_hz=low, high_hz=high, gap_after=round(gap, 6),
+                                 gap_drop=round(float(probs[winner] - probs[runner]) - gap, 6),
+                                 predicted_genre=self.class_names[int(after.argmax())]))
+        return evidence
+
+    def _sound_evidence(self, specs, info, index, logits, winner, runner, probs):
+        """Test only the segment that most favors the winner over the runner-up."""
+        start = info["starts"][index] or 0
+        size = round((info["duration"] - start) * self.target_sr)
+        segment = info["segments"][index][:size]
+        result = describe(segment, self.class_names[winner], self.class_names[runner])
+        if not result:
+            return None
+        result.update(window=index, tests={})
+        spec = specs[index:index+1]
+        # Attenuate frame-wide level variation, then independently reduce the
+        # persistent spectral coloration. Both are sensitivity tests on Log-Mel.
+        for key, axis in (("accents", 2), ("tone", 3)):
+            changed = spec - .7 * (spec.mean(axis=axis, keepdims=True) - spec.mean())
+            raw = self.ort_session.run(None, {self.input_name: changed})[0]
+            z = logits.copy()
+            z[index] = np.asarray(self.classifier.forward(raw / self.temperature)).reshape(-1,len(probs))[0]
+            after = (_softmax(z.mean(0)) if self.aggregation == "logits"
+                     else np.mean([_softmax(row) for row in z], axis=0))
+            result["tests"][key] = dict(predicted_genre=self.class_names[int(after.argmax())],
+                                        drop=round(float(probs[winner]-after[winner]),6))
+        return result
+
     def predict(self, audio_input, sr=None, include_spectrogram: bool = False):
         """Score one track, aggregating independently classified windows."""
         t0 = time.time()
@@ -452,7 +506,11 @@ class MusicGenrePredictor:
         else:
             status = "FALLBACK"
 
-        sorted_indices = np.argsort(probs)[::-1]
+        sorted_indices = np.argsort(-probs, kind="stable")
+        runner = int(sorted_indices[1])
+        decision = dict(runner_up=self.class_names[runner], gap=round(float(probs[top_idx]-probs[runner]), 6),
+                        window_gaps=[round(float(row[top_idx]-row[runner]), 6) for row in
+                                     (logits if self.aggregation == "logits" else scores)])
         top_predictions = [
             {"genre": self.class_names[idx].capitalize(), "confidence": round(float(probs[idx]), 4)}
             for idx in sorted_indices[:3]
@@ -484,6 +542,7 @@ class MusicGenrePredictor:
             "predicted_genre": genre_display_name,
             "genre_sublabel": genre_sublabel,
             "confidence": round(confidence, 4),
+            "thresholds": {"low": self.uncertain_threshold, "high": self.confidence_threshold},
             "top_predictions": top_predictions,
             "all_predictions": all_predictions,
             "model_version": self.model_version,
@@ -503,6 +562,7 @@ class MusicGenrePredictor:
                 "disclaimer": "Lưu ý: dự đoán thể loại không đồng nghĩa với đo lường độ bền vững. Cần kiểm thử trên tập đích có nhãn để xác nhận hiệu quả thích nghi.",
             },
             "explainability": {
+                "decision": decision,
                 "title": "Tín hiệu / đặc trưng nổi bật",
                 "features": [
                     {
@@ -534,4 +594,10 @@ class MusicGenrePredictor:
         if include_spectrogram:
             spec_arr = spec_np.detach().cpu().numpy() if hasattr(spec_np, "detach") else np.asarray(spec_np)
             response["spectrogram_preview"] = self._build_spectrogram_preview(spec_arr[len(spec_arr)//2, 0])
+            if self.ort_session is not None:
+                decision["bands"] = self._band_evidence(spec_arr, top_idx, runner, probs)
+                decision["sound"] = self._sound_evidence(
+                    spec_arr, explain_info, int(np.argmax(decision["window_gaps"])),
+                    logits, top_idx, runner, probs)
+                response["latency_ms"] = round((time.time() - t0) * 1000, 2)
         return response

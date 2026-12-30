@@ -5,6 +5,7 @@ import os
 import socket
 import sys
 from http.client import HTTPConnection
+from pathlib import Path
 
 import uvicorn
 
@@ -27,11 +28,23 @@ def check_demo(port):
         connection.close()
 
 
+def configure_local_model():
+    if os.getenv("MODEL_PATH"):
+        return
+    for name in ("efficientat_v26_rock", "efficientat_v24_focus", "efficientat_v23_refit"):
+        local = Path("models/local") / name
+        if all(local.with_suffix(s).is_file() for s in (".onnx", ".meta.json", ".filters.npz")):
+            os.environ["MODEL_PATH"] = str(local.with_suffix(".onnx"))
+            return
+    for path in ("models/checkpoints/efficientat.onnx", "models/local/panns.onnx"):
+        if os.path.isfile(path):
+            os.environ["MODEL_PATH"] = path
+            return
+
+
 async def main():
-    local_model = os.path.join("models", "local", "panns.onnx")
-    if os.path.isfile(local_model) and not os.getenv("MODEL_PATH"):
-        os.environ["MODEL_PATH"] = local_model
-        os.environ.setdefault("ORT_THREADS", str(min(6, os.cpu_count() or 2)))
+    configure_local_model()
+    os.environ.setdefault("ORT_THREADS", str(min(4, os.cpu_count() or 2)))
     server = uvicorn.Server(uvicorn.Config("app.main:app", log_level="warning"))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
