@@ -46,7 +46,11 @@ window.COTMIX_I18N = {
     presetsBadge: "Đủ 10 thể loại",
     predictBtn: "Phân tích bài nhạc",
     predictLoading: "Đang suy luận ONNX & trích xuất XAI...",
+    predictLoadingFast: "Đang suy luận nhanh (không XAI)...",
     predictRetry: "Đang đánh thức máy chủ ({i}/{n})...",
+    xaiToggleLabel: "Giải thích dự đoán (XAI)",
+    xaiToggleHint: "Tắt để bỏ các lượt ONNX phân tích phụ, dự đoán nhanh và nhẹ RAM hơn",
+    whyDisabled: "Đã tạm tắt phân tích XAI để ưu tiên tốc độ. Bật lại công tắc XAI bên trái nếu muốn xem chi tiết âm học và phổ.",
 
     resultTitle: "Kết quả nhận diện",
     statusWaiting: "Chờ dữ liệu",
@@ -281,7 +285,11 @@ window.COTMIX_I18N = {
     presetsBadge: "All 10 genres",
     predictBtn: "Analyze track",
     predictLoading: "Running ONNX inference & XAI...",
+    predictLoadingFast: "Running fast ONNX inference (XAI off)...",
     predictRetry: "Waking Render server ({i}/{n})...",
+    xaiToggleLabel: "Prediction explanation (XAI)",
+    xaiToggleHint: "Turn off to skip extra XAI ONNX passes for faster speed & lower RAM",
+    whyDisabled: "XAI explanation is paused for faster inference. Re-enable the XAI switch on the left to inspect acoustic details and spectrogram.",
 
     resultTitle: "Recognition result",
     statusWaiting: "Idle",

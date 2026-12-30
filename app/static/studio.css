@@ -150,3 +150,32 @@ button:focus-visible, canvas:focus-visible, [role="button"]:focus-visible {
 .sound-details { border-top:1px solid var(--border-subtle); padding-top:14px; }
 .sound-details summary { cursor:pointer; color:var(--brand-primary); font-weight:650; font-size:13px; }
 .sound-details[open] summary, .sound-details #band-evidence { margin-bottom:16px; }
+
+/* XAI fast-mode toggle switch */
+.xai-toggle-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; border-radius: 12px; cursor: pointer;
+  background: var(--bg-inset); border: 1px solid var(--border-subtle);
+  transition: border-color .15s ease;
+}
+.xai-toggle-row:hover { border-color: var(--brand-border); }
+.xai-toggle-copy { display: grid; gap: 2px; min-width: 0; }
+.xai-toggle-copy strong { font-size: 13px; color: var(--text-primary); }
+.xai-toggle-copy small { font-size: 11.5px; color: var(--text-muted); line-height: 1.35; }
+.switch-wrap { position: relative; flex-shrink: 0; width: 42px; height: 24px; }
+.switch-wrap input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch-slider {
+  position: absolute; inset: 0; border-radius: 999px;
+  background: var(--border-strong); transition: background .18s ease;
+}
+.switch-slider::before {
+  content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px;
+  border-radius: 50%; background: var(--bg-card); transition: transform .18s ease;
+}
+.switch-wrap input:checked + .switch-slider { background: var(--action); }
+.switch-wrap input:checked + .switch-slider::before {
+  transform: translateX(18px); background: var(--on-action);
+}
+.switch-wrap input:focus-visible + .switch-slider {
+  outline: 2px solid var(--brand-primary); outline-offset: 2px;
+}

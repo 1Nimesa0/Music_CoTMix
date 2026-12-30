@@ -219,6 +219,18 @@
               </div>
             </div>
 
+            <!-- Optional XAI Toggle (Turn off for faster prediction & lower RAM) -->
+            <label class="xai-toggle-row" for="xai-toggle-checkbox">
+              <span class="xai-toggle-copy">
+                <strong data-i18n="xaiToggleLabel">Giải thích dự đoán (XAI)</strong>
+                <small data-i18n="xaiToggleHint">Tắt để bỏ các lượt ONNX phân tích phụ, dự đoán nhanh và nhẹ RAM hơn</small>
+              </span>
+              <span class="switch-wrap">
+                <input type="checkbox" id="xai-toggle-checkbox" checked onchange="toggleXaiMode(this.checked)" />
+                <span class="switch-slider" aria-hidden="true"></span>
+              </span>
+            </label>
+
             <!-- Primary Inference CTA -->
             <button id="run-predict-btn" type="button" class="btn-primary" onclick="executePrediction()">
               <svg id="predict-btn-icon" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">

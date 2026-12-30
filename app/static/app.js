@@ -18,6 +18,7 @@
   const state = {
     lang: localStorage.getItem("cotmix_lang") || "vi",
     theme: localStorage.getItem("cotmix_theme") || "dark",
+    xaiEnabled: localStorage.getItem("cotmix_xai_enabled") !== "false",
     activeTab: "predict",
     mode: "upload", // 'upload' | 'record'
     uploadedFile: null,
@@ -98,6 +99,28 @@
 
   window.toggleTheme = function () {
     applyTheme(state.theme === "dark" ? "light" : "dark");
+  };
+
+  function applyXaiToggle(enabled) {
+    state.xaiEnabled = Boolean(enabled);
+    localStorage.setItem("cotmix_xai_enabled", String(state.xaiEnabled));
+    const cb = $("xai-toggle-checkbox");
+    if (cb) cb.checked = state.xaiEnabled;
+    const xaiCard = $("xai-panel-card");
+    if (xaiCard) {
+      const hasXaiData = Boolean(
+        state.lastPrediction &&
+        (state.lastPrediction.spectrogram_preview || state.lastPrediction.explainability?.decision?.bands?.length)
+      );
+      xaiCard.classList.toggle("hidden", !state.xaiEnabled || !hasXaiData);
+    }
+    if (state.lastPrediction) {
+      renderDecision(state.lastPrediction);
+    }
+  }
+
+  window.toggleXaiMode = function (enabled) {
+    applyXaiToggle(enabled);
   };
 
   function updateHeaderForTab(tabId) {
@@ -905,7 +928,7 @@
     $("result-card").classList.add("running");
     state.isPredicting = true;
     btn.disabled = true;
-    btnText.textContent = t("predictLoading");
+    btnText.textContent = t(state.xaiEnabled ? "predictLoading" : "predictLoadingFast");
     spinner.classList.remove("hidden");
     icon.classList.add("hidden");
     statusPill.className = "badge badge-brand";
@@ -913,6 +936,7 @@
 
     const maxRetries = 2;
     let lastError = null;
+    const query = state.xaiEnabled ? "stream_xai=true" : "include_spectrogram=false&stream_xai=false";
 
     try {
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -922,9 +946,9 @@
           if (fileToSend) {
             const fd = new FormData();
             fd.append("file", fileToSend);
-            res = await fetch("/predict?stream_xai=true", { method: "POST", signal, body: fd });
+            res = await fetch(`/predict?${query}`, { method: "POST", signal, body: fd });
           } else {
-            res = await fetch(`/sample-predict/${presetGenre}?stream_xai=true`, { method: "POST", signal });
+            res = await fetch(`/sample-predict/${presetGenre}?${query}`, { method: "POST", signal });
           }
 
           if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
@@ -1095,7 +1119,9 @@
     }
     $("decision-rank").textContent = parts.join(" ");
     if (!bands.length) {
-      $("decision-signal").textContent = t(data.stage === "prediction" ? "whyLoading" : "whyUnavailable");
+      $("decision-signal").textContent = t(
+        !state.xaiEnabled ? "whyDisabled" : data.stage === "prediction" ? "whyLoading" : "whyUnavailable"
+      );
       return;
     }
     const hz = band => band.low_hz + "–" + band.high_hz + " Hz";
@@ -1123,7 +1149,7 @@
 
   function renderPredictionResult(data) {
     $("result-card").classList.add("complete");
-    $("xai-panel-card").classList.remove("hidden");
+    $("xai-panel-card").classList.toggle("hidden", !state.xaiEnabled);
     $("model-badge").textContent = data.model_version;
     const segments = $("segments");
     segments.replaceChildren();
@@ -1762,6 +1788,7 @@
     renderPresetButtons();
     applyTheme(state.theme);
     setLanguage(state.lang);
+    applyXaiToggle(state.xaiEnabled);
     drawWaveform(null, 0);
     drawIdleVu();
     drawSpectrogramPlaceholder($("main-spec-canvas"));

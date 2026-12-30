@@ -39,7 +39,7 @@ class TestDemoEnhancements:
             assert a_resp.status_code == 200
             assert len(a_resp.text) > 100
 
-        for tab_id in ("tab-predict", "tab-domain", "tab-history", "tab-settings"):
+        for tab_id in ("tab-predict", "tab-domain", "tab-history", "tab-settings", "xai-toggle-checkbox"):
             assert f'id="{tab_id}"' in html
 
     def test_system_info_endpoint(self):
@@ -73,6 +73,28 @@ class TestDemoEnhancements:
         assert spec["frames"] == 64
         assert len(spec["values"]) == 32 * 64
         assert min(spec["values"]) >= 0 and max(spec["values"]) <= 255
+
+    def test_fast_predict_skips_heavy_xai(self, monkeypatch):
+        from app.service import MusicGenrePredictor
+
+        def _should_not_run(*args, **kwargs):
+            raise AssertionError("Stage-2 XAI should be skipped when XAI toggle is OFF")
+
+        monkeypatch.setattr(MusicGenrePredictor, "_band_evidence", _should_not_run)
+        monkeypatch.setattr(MusicGenrePredictor, "_sound_evidence", _should_not_run)
+
+        wav = _make_wav_bytes()
+        resp = client.post(
+            "/predict?include_spectrogram=false&stream_xai=false",
+            files={"file": ("fast.wav", wav, "audio/wav")},
+        )
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("application/json")
+        data = resp.json()
+        assert data["predicted_genre"]
+        assert "spectrogram_preview" not in data
+        assert "bands" not in data["explainability"]["decision"]
+        assert "sound" not in data["explainability"]["decision"]
 
     def test_sample_predict_with_spectrogram(self):
         resp = client.post("/sample-predict/jazz?include_spectrogram=true")

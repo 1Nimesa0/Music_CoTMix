@@ -200,7 +200,11 @@ async def _prediction(source, metadata, include_spectrogram, stream_xai):
     global _PREDICTION_COUNT
     predictor = get_predictor()
     if not stream_xai:
-        result = await run_in_threadpool(predictor.predict, source, None, include_spectrogram)
+        try:
+            result = await run_in_threadpool(predictor.predict, source, None, include_spectrogram)
+        finally:
+            if _trim:
+                await run_in_threadpool(_trim, 0)
         _PREDICTION_COUNT += 1
         return JSONResponse({**result, **metadata})
 
