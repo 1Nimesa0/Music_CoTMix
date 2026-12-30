@@ -21,9 +21,9 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
-import librosa
 import numpy as np
 import onnxruntime as ort
+import scipy.fft
 import scipy.fftpack
 import scipy.signal
 import soundfile as sf
@@ -114,10 +114,23 @@ class MusicGenrePredictor:
         self._init_filterbanks()
 
     def _init_filterbanks(self):
+        self.window = np.hanning(self.n_fft + 1)[:-1]
+        # Reuse the exported training filters without loading the JIT compiler
+        # in the memory-constrained web service.
+        filters = os.path.splitext(self.checkpoint_path)[0] + ".filters.npz"
+        if os.path.isfile(filters):
+            with np.load(filters, allow_pickle=False) as arrays:
+                self.mel_basis = arrays["mel"]
+                self.chroma_filter = arrays["chroma"]
+            bins = self.n_fft // 2 + 1
+            if self.mel_basis.shape != (self.n_mels, bins) or self.chroma_filter.shape != (12, bins):
+                raise ValueError("Filter dimensions do not match model metadata")
+            self.freq_weights = np.linspace(0, self.target_sr / 2, bins, dtype=np.float32)
+            return
+        import librosa
         self.mel_basis = librosa.filters.mel(
             sr=self.target_sr, n_fft=self.n_fft, n_mels=self.n_mels, fmin=self.fmin, fmax=self.fmax
         ).astype(np.float32)
-        self.window = np.hanning(self.n_fft + 1)[:-1].astype(np.float32)
         try:
             self.chroma_filter = librosa.filters.chroma(
                 sr=self.target_sr, n_fft=self.n_fft
@@ -187,6 +200,7 @@ class MusicGenrePredictor:
                     try:
                         y, file_sr = sf.read(tmp_path, dtype="float32")
                     except Exception:
+                        import librosa
                         y, file_sr = librosa.load(tmp_path, sr=None)
                 finally:
                     if os.path.exists(tmp_path):
@@ -198,6 +212,7 @@ class MusicGenrePredictor:
             try:
                 y, file_sr = sf.read(audio_data, dtype="float32")
             except Exception:
+                import librosa
                 y, file_sr = librosa.load(audio_data, sr=None)
         elif isinstance(audio_data, np.ndarray):
             y = audio_data.astype(np.float32)
@@ -224,7 +239,8 @@ class MusicGenrePredictor:
 
         if file_sr != self.target_sr:
             try:
-                y = librosa.resample(y.astype(np.float32), orig_sr=file_sr, target_sr=self.target_sr, res_type="soxr_qq")
+                import soxr
+                y = soxr.resample(y.astype(np.float32), file_sr, self.target_sr, quality="QQ")
             except Exception:
                 g = gcd(int(self.target_sr), int(file_sr))
                 y = scipy.signal.resample_poly(y.astype(np.float32), self.target_sr // g, file_sr // g)
@@ -289,10 +305,9 @@ class MusicGenrePredictor:
         Returns (spec [1, 1, F, T] float32, explainability dict).
         """
         # STFT (center=True matching torch.stft)
-        stft = librosa.stft(
-            y_seg, n_fft=self.n_fft, hop_length=self.hop_length, window="hann", center=True,
-            pad_mode=self.pad_mode
-        )
+        padded = np.pad(y_seg, self.n_fft // 2, mode=self.pad_mode)
+        frames = np.lib.stride_tricks.sliding_window_view(padded, self.n_fft)[::self.hop_length]
+        stft = scipy.fft.rfft(frames * self.window, axis=-1).astype(np.complex64).T
         power_spec = (np.abs(stft) ** 2).astype(np.float32)  # [n_fft//2+1, T]
         mel = np.matmul(self.mel_basis, power_spec)  # [n_mels, T]
 

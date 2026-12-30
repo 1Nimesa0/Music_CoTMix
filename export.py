@@ -109,6 +109,12 @@ def export_onnx(
     parity_pass = max_abs_diff < 1e-4
 
     fe_front = fe.frontend
+    import librosa
+    np.savez_compressed(
+        os.path.join(output_dir, output_name + ".filters.npz"),
+        mel=fe_front.mel_fb.detach().cpu().numpy(),
+        chroma=librosa.filters.chroma(sr=fe_front.sample_rate, n_fft=fe_front.n_fft),
+    )
     meta = {
         "backbone": backbone_name,
         "model_version": model_version or f"cotmix-{backbone_name.lower()}-onnx-v2.0.0",

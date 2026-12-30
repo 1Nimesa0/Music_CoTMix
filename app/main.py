@@ -55,12 +55,23 @@ _STARTED_AT = time.time()
 _PREDICTION_COUNT = 0
 
 
+def serving_model_path():
+    """Migrate the old Render dashboard default without overriding custom models."""
+    path = os.getenv("MODEL_PATH", "")
+    if (os.getenv("RENDER") == "true"
+            and path == "models/checkpoints/music_cotmix_prod.onnx"
+            and os.getenv("DEMO_WINDOWS") != "1"):
+        return "models/checkpoints/efficientat.onnx"
+    return path or None
+
+
 def get_predictor() -> MusicGenrePredictor:
     global predictor
     if predictor is None:
         backbone = os.getenv("BACKBONE", "cnn").lower()
         conf_thresh = float(os.getenv("CONFIDENCE_THRESHOLD", "0.80"))
         predictor = MusicGenrePredictor(
+            checkpoint_path=serving_model_path(),
             backbone=backbone,
             confidence_threshold=conf_thresh,
         )

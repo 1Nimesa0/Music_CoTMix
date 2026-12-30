@@ -24,6 +24,7 @@ COPY app/ ./app/
 COPY configs/ ./configs/
 COPY models/checkpoints/efficientat.onnx ./models/checkpoints/
 COPY models/checkpoints/efficientat.meta.json ./models/checkpoints/
+COPY models/checkpoints/efficientat.filters.npz ./models/checkpoints/
 COPY data/demo_samples/ ./data/demo_samples/
 
 ENV PORT=8000 \

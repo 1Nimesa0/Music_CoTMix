@@ -1,15 +1,39 @@
 import io
+import os
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
 
-from app.main import _run_domain_simulation
+from app.main import _run_domain_simulation, serving_model_path
 from app.service import MusicGenrePredictor
 
 
 class WindowTests(unittest.TestCase):
+    def test_render_migration_preserves_rollback_and_custom_models(self):
+        legacy = "models/checkpoints/music_cotmix_prod.onnx"
+        with patch.dict(os.environ, {"RENDER": "true", "MODEL_PATH": legacy, "DEMO_WINDOWS": "3"}):
+            self.assertEqual(serving_model_path(), "models/checkpoints/efficientat.onnx")
+            os.environ["DEMO_WINDOWS"] = "1"
+            self.assertEqual(serving_model_path(), legacy)
+            os.environ["MODEL_PATH"] = "custom.onnx"
+            os.environ["DEMO_WINDOWS"] = "3"
+            self.assertEqual(serving_model_path(), "custom.onnx")
+
+    def test_precomputed_filters_and_fft_match_reference(self):
+        import librosa
+        p = MusicGenrePredictor(checkpoint_path="models/checkpoints/efficientat.onnx")
+        x = self.wave[:p.clip_len]
+        expected = librosa.filters.mel(sr=16000, n_fft=512, n_mels=128)
+        np.testing.assert_allclose(p.mel_basis, expected, atol=1e-7)
+        ref = librosa.stft(x, n_fft=512, hop_length=160, pad_mode="reflect")
+        mel = expected @ (np.abs(ref) ** 2)
+        spec = np.log(mel + 1e-5)
+        spec = (spec - spec.mean()) / spec.std(ddof=1)
+        actual, _ = p._spectrum(x)
+        np.testing.assert_allclose(actual[0, 0], spec, atol=1e-5)
+
     @classmethod
     def setUpClass(cls):
         cls.p = MusicGenrePredictor(checkpoint_path="models/checkpoints/music_cotmix_prod.onnx")
