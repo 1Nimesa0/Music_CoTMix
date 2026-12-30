@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="vi" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Music DOMAIN AI — Cross-Environment Music Genre Recognition (CoTMix)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <!-- Optional system-fallback web fonts (gracefully offline-capable) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Mobile Sidebar Backdrop -->
+  <div id="sidebar-backdrop" class="sidebar-backdrop hidden" onclick="toggleMobileSidebar(false)"></div>
+
+  <div class="app-shell">
+    <!-- ==================================================================
+         LEFT SIDEBAR
+         ================================================================== -->
+    <aside id="app-sidebar" class="sidebar" aria-label="Main navigation">
+      <div>
+        <div class="brand-header">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"/>
+            </svg>
+          </div>
+          <div>
+            <h2 class="brand-title">Music DOMAIN AI</h2>
+            <p class="brand-subtitle" data-i18n="brandSubtitle">Nhận dạng xuyên môi trường</p>
+          </div>
+        </div>
+
+        <nav class="nav-section">
+          <span class="nav-label" data-i18n="navSectionMain">Không gian làm việc</span>
+
+          <button id="nav-predict" class="nav-btn active" onclick="switchTab('predict')">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 19V6l12-3v13M3 10h2m0 4H3m2-8H3m18 10h-2"/>
+            </svg>
+            <span data-i18n="navPredict">Dự đoán &amp; XAI</span>
+          </button>
+
+          <button id="nav-domain" class="nav-btn" onclick="switchTab('domain')">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
+            </svg>
+            <span data-i18n="navDomain">Xuyên môi trường</span>
+          </button>
+
+          <button id="nav-history" class="nav-btn" onclick="switchTab('history')">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            </svg>
+            <span data-i18n="navHistory">Lịch sử &amp; Thống kê</span>
+            <span id="nav-history-count" class="nav-count-badge mono">0</span>
+          </button>
+
+          <button id="nav-settings" class="nav-btn" onclick="switchTab('settings')">
+            <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/>
+            </svg>
+            <span data-i18n="navSettings">Hệ thống &amp; Telemetry</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="privacy-card">
+          <div class="privacy-title">
+            <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+            </svg>
+            <span data-i18n="privacyTitle">Xử lý an toàn trên RAM</span>
+          </div>
+          <p class="privacy-desc" data-i18n="privacyDesc">
+            Âm thanh được phân tích trực tiếp trên bộ nhớ tạm và không lưu trữ lên máy chủ.
+          </p>
+        </div>
+        <div class="version-pill mono">
+          <span id="sidebar-model-tag">CoTMix ONNX</span>
+          <span id="sidebar-ram-tag">-- MB</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ==================================================================
+         MAIN WORKSPACE
+         ================================================================== -->
+    <main class="main-workspace">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" onclick="toggleMobileSidebar(true)" aria-label="Open menu">
+            <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/>
+            </svg>
+          </button>
+          <div class="topbar-title-wrap">
+            <h1 id="topbar-title" data-i18n="headerPredictTitle">Dự đoán thể loại âm nhạc xuyên môi trường</h1>
+            <p id="topbar-subtitle" data-i18n="headerPredictSub">Tải tệp, ghi âm trực tiếp hoặc chọn 10 mẫu chuẩn để phân tích ONNX Runtime, Log-Mel Spectrogram và XAI.</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="api-status-pill" id="api-status-pill">
+            <span id="api-status-dot" class="status-dot"></span>
+            <span id="api-status-text" data-i18n="apiChecking">Đang kiểm tra API...</span>
+          </div>
+
+          <!-- Language Switcher VI / EN -->
+          <div class="segmented-toggle" role="group" aria-label="Language switch">
+            <button id="lang-btn-vi" class="active" onclick="setLanguage('vi')">VI</button>
+            <button id="lang-btn-en" onclick="setLanguage('en')">EN</button>
+          </div>
+
+          <!-- Theme Switcher Dark / Light -->
+          <button id="theme-toggle-btn" class="icon-btn" onclick="toggleTheme()" aria-label="Toggle color theme">
+            <svg id="theme-icon-sun" class="hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"/>
+            </svg>
+            <svg id="theme-icon-moon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/>
+            </svg>
+            <span id="theme-label" data-i18n="themeDark">Tối</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- ================================================================
+           TAB 1: PREDICT STUDIO & XAI
+           ================================================================ -->
+      <section id="tab-predict" class="tab-pane stack-lg">
+        <div class="grid-2">
+          <!-- LEFT CARD: INPUT + WAVEFORM + 10 PRESETS -->
+          <div class="card stack-md" style="justify-content: space-between;">
+            <div class="stack-md">
+              <div class="mode-tabs" role="tablist">
+                <button id="mode-upload-btn" class="mode-tab active" onclick="setMode('upload')">
+                  <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+                  </svg>
+                  <span data-i18n="modeUpload">Tải tệp âm thanh</span>
+                </button>
+                <button id="mode-record-btn" class="mode-tab" onclick="setMode('record')">
+                  <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z"/>
+                  </svg>
+                  <span data-i18n="modeRecord">Ghi âm trực tiếp</span>
+                </button>
+              </div>
+
+              <!-- Upload Dropzone -->
+              <div id="upload-panel">
+                <div id="drop-zone" class="dropzone" onclick="triggerFileInput()" role="button" tabindex="0">
+                  <div class="dropzone-icon">
+                    <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+                    </svg>
+                  </div>
+                  <div>
+                    <p id="drop-title" class="dropzone-title" data-i18n="dropTitle">Kéo thả tệp âm thanh hoặc bấm để chọn</p>
+                    <p class="dropzone-hint" data-i18n="dropHint">Hỗ trợ WAV, MP3, OGG, FLAC, M4A, WEBM • Tối đa 15 MB</p>
+                  </div>
+                  <div id="selected-file-pill" class="file-pill hidden" onclick="event.stopPropagation()">
+                    <span id="selected-file-name" class="file-pill-name">audio.wav</span>
+                    <span id="selected-file-size" class="mono" style="font-size:11px;color:var(--text-muted)"></span>
+                    <button type="button" class="file-pill-clear" onclick="clearSelectedAudio(event)" aria-label="Remove file">&times;</button>
+                  </div>
+                </div>
+                <input type="file" id="real-file-input" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.webm" class="hidden" />
+              </div>
+
+              <!-- Live Mic Record Panel -->
+              <div id="record-panel" class="hidden">
+                <div class="record-box">
+                  <div class="record-top-row">
+                    <div id="mic-pulse-ring" class="mic-ring">
+                      <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 100-6 3 3 0 000 6z"/>
+                      </svg>
+                    </div>
+                    <div>
+                      <p id="record-status-label" class="dropzone-title" data-i18n="recordReady">Sẵn sàng thu âm đoạn nhạc (khuyến nghị 6–10 giây)</p>
+                      <div id="record-timer" class="mono" style="font-size:18px;font-weight:800;color:var(--danger-text)">00:00 / 00:15</div>
+                    </div>
+                  </div>
+                  <canvas id="mic-vu-canvas" class="vu-canvas" width="520" height="44"></canvas>
+                  <button id="record-action-btn" type="button" class="btn-record" onclick="toggleRecordState()">
+                    <span id="record-btn-text" data-i18n="recordStart">Bắt đầu ghi âm</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Real Waveform Audio Player -->
+              <div class="waveform-player">
+                <button id="main-play-btn" type="button" class="play-circle-btn" onclick="togglePlay()" aria-label="Play or pause audio">
+                  <svg id="main-play-svg" width="16" height="16" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M8 5v14l11-7z"/>
+                  </svg>
+                </button>
+                <div class="waveform-canvas-wrap">
+                  <canvas id="waveform-canvas" class="waveform-canvas" width="520" height="44"></canvas>
+                </div>
+                <div class="player-meta">
+                  <span id="player-time-display" class="player-time mono">0:00 / 0:00</span>
+                  <span id="player-source-tag" class="player-source-tag">--</span>
+                </div>
+              </div>
+
+              <!-- All 10 Genre Presets -->
+              <div>
+                <div class="presets-header">
+                  <span class="presets-label" data-i18n="presetsLabel">10 Mẫu thử chuẩn (GTZAN)</span>
+                  <span class="badge badge-brand" data-i18n="presetsBadge">Đủ 10 thể loại</span>
+                </div>
+                <div id="presets-grid" class="presets-grid"></div>
+              </div>
+            </div>
+
+            <!-- Primary Inference CTA -->
+            <button id="run-predict-btn" type="button" class="btn-primary" onclick="executePrediction()">
+              <svg id="predict-btn-icon" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+              </svg>
+              <span id="predict-spinner" class="spinner hidden"></span>
+              <span id="predict-btn-text" data-i18n="predictBtn">Dự đoán thể loại âm nhạc</span>
+            </button>
+          </div>
+
+          <!-- RIGHT CARD: PREDICTION RESULT + 3-TIER DECISION GATE -->
+          <div class="card stack-md" style="justify-content: space-between;">
+            <div class="stack-md">
+              <div class="card-header" style="margin-bottom: 0;">
+                <div class="card-title-group">
+                  <div class="card-title-icon">
+                    <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                    </svg>
+                  </div>
+                  <h3 class="card-title" data-i18n="resultTitle">Kết quả suy luận</h3>
+                </div>
+                <span id="status-pill-badge" class="badge" data-i18n="statusWaiting">Chờ dữ liệu</span>
+              </div>
+
+              <!-- Hero Result -->
+              <div class="hero-result">
+                <div class="hero-genre-left">
+                  <div class="genre-emblem" aria-hidden="true">
+                    <svg fill="none" stroke="currentColor" stroke-width="1.9" viewBox="0 0 24 24">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
+                    </svg>
+                  </div>
+                  <div>
+                    <div class="hero-kicker" data-i18n="predictedGenreLabel">Thể loại dự đoán hàng đầu</div>
+                    <div id="result-genre-title" class="hero-genre-name">--</div>
+                    <div id="result-sublabel" class="hero-sublabel" data-i18n="waitingSublabel">Chọn mẫu thử, tải tệp hoặc ghi âm để bắt đầu</div>
+                  </div>
+                </div>
+                <div class="hero-conf-box">
+                  <div id="result-conf-value" class="hero-conf-value mono">--%</div>
+                  <div class="hero-conf-label" data-i18n="confidenceLabel">Độ tin cậy Softmax</div>
+                </div>
+              </div>
+
+              <!-- 3-Tier Decision Gate Meter -->
+              <div class="gate-box">
+                <div class="gate-top">
+                  <span style="font-size:12px;font-weight:700;" data-i18n="gateTitle">Decision Gate (Human-in-the-Loop)</span>
+                  <span id="gate-status-badge" class="badge">--</span>
+                </div>
+                <div class="gate-bar-track">
+                  <div id="gate-bar-fill" class="gate-bar-fill"></div>
+                  <div class="gate-tick" style="left:60%" title="60% Uncertain threshold"></div>
+                  <div class="gate-tick" style="left:80%" title="80% OK threshold"></div>
+                </div>
+                <div class="gate-ticks-labels mono">
+                  <span>0%</span>
+                  <span>60% (FALLBACK)</span>
+                  <span>80% (OK)</span>
+                  <span>100%</span>
+                </div>
+                <p id="gate-advice" class="gate-advice" data-i18n="gateWaitingAdvice">
+                  Chạy dự đoán để đánh giá mức độ tin cậy theo 3 ngưỡng an toàn (&lt;60%, 60–80%, ≥80%).
+                </p>
+              </div>
+
+              <!-- Softmax Probability Distribution (Top 3 / All 10 toggle) -->
+              <div>
+                <div class="prob-header">
+                  <span style="font-size:12.5px;font-weight:700;" data-i18n="probTitle">Phân phối xác suất thể loại</span>
+                  <button id="toggle-all-probs-btn" type="button" class="btn-secondary hidden" style="padding:4px 10px;font-size:11px;" onclick="toggleAllProbabilities()">
+                    <span data-i18n="showAll10">Xem đủ 10 thể loại</span>
+                  </button>
+                </div>
+                <div id="probability-placeholder" class="empty-state" data-i18n="probEmpty">
+                  Chưa có kết quả dự đoán. Hãy nạp âm thanh ở cột bên trái rồi bấm “Dự đoán thể loại âm nhạc”.
+                </div>
+                <div id="probability-list" class="prob-list hidden"></div>
+              </div>
+            </div>
+
+            <!-- Footer Telemetry Strip -->
+            <div style="display:flex;align-items:center;justify-content:space-between;padding-top:12px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted);">
+              <div style="display:flex;align-items:center;gap:7px;">
+                <span id="domain-dot" class="status-dot"></span>
+                <span id="domain-text" data-i18n="cotmixReady">Sẵn sàng</span>
+              </div>
+              <span id="result-latency" class="mono">-- ms</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- ACOUSTIC XAI & LOG-MEL SPECTROGRAM PANEL -->
+        <div id="xai-panel-card" class="card stack-md">
+          <div class="card-header" style="margin-bottom:0;">
+            <div class="card-title-group">
+              <div class="card-title-icon">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z"/>
+                </svg>
+              </div>
+              <div>
+                <h3 class="card-title" data-i18n="xaiPanelTitle">Phân tích Âm học (XAI) &amp; Log-Mel Spectrogram</h3>
+                <p class="card-subtitle" data-i18n="xaiPanelSub">Trực quan hóa chính ma trận Log-Mel [128×256] đưa vào AudioCNN và nhóm đặc trưng âm học nổi bật.</p>
+              </div>
+            </div>
+            <span class="badge badge-brand mono">128 Mels × 256 Frames</span>
+          </div>
+
+          <div class="spec-layout">
+            <!-- Spectrogram Canvas -->
+            <div class="spec-frame">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <span style="font-size:12px;font-weight:700;" data-i18n="specTitle">Log-Mel Spectrogram đầu vào (16 kHz • 0–8 kHz)</span>
+                <span id="spec-meta-badge" class="mono" style="font-size:11px;color:var(--text-muted)">8.19s • ONNX Input</span>
+              </div>
+              <div class="spec-canvas-wrap">
+                <div class="spec-yaxis mono">
+                  <span>8 kHz</span>
+                  <span>4 kHz</span>
+                  <span>1 kHz</span>
+                  <span>0 Hz</span>
+                </div>
+                <canvas id="main-spec-canvas" class="spec-canvas" width="512" height="170"></canvas>
+              </div>
+              <div class="spec-xaxis mono">
+                <span>0.0s</span>
+                <span>2.0s</span>
+                <span>4.1s</span>
+                <span>6.1s</span>
+                <span>8.2s</span>
+              </div>
+              <div class="spec-colorbar">
+                <span data-i18n="specLow">Thấp (dB)</span>
+                <div class="spec-gradient"></div>
+                <span data-i18n="specHigh">Cao (dB)</span>
+              </div>
+            </div>
+
+            <!-- XAI Feature Cards + Centroid -->
+            <div class="stack-sm">
+              <div id="xai-features-grid" class="stack-sm">
+                <div class="xai-feature-card">
+                  <div class="xai-feature-top">
+                    <span class="badge badge-brand">MFCC</span>
+                    <strong id="xai-val-mfcc" class="mono">--</strong>
+                  </div>
+                  <div class="prob-track"><div id="xai-bar-mfcc" class="prob-fill" style="width:0%;background:#06b6d4"></div></div>
+                  <p class="xai-feature-desc" data-i18n="xaiDescMfcc">Biểu diễn đặc trưng màu sắc âm thanh (timbre) và bao phổ nhạc cụ.</p>
+                </div>
+
+                <div class="xai-feature-card">
+                  <div class="xai-feature-top">
+                    <span class="badge badge-purple">Delta MFCC</span>
+                    <strong id="xai-val-delta" class="mono">--</strong>
+                  </div>
+                  <div class="prob-track"><div id="xai-bar-delta" class="prob-fill" style="width:0%;background:#a855f7"></div></div>
+                  <p class="xai-feature-desc" data-i18n="xaiDescDelta">Đạo hàm bậc 1 theo thời gian phản ánh tốc độ biến thiên giai điệu &amp; tiết tấu.</p>
+                </div>
+
+                <div class="xai-feature-card">
+                  <div class="xai-feature-top">
+                    <span class="badge badge-warn">Chroma</span>
+                    <strong id="xai-val-chroma" class="mono">--</strong>
+                  </div>
+                  <div class="prob-track"><div id="xai-bar-chroma" class="prob-fill" style="width:0%;background:#f59e0b"></div></div>
+                  <p class="xai-feature-desc" data-i18n="xaiDescChroma">Phân bố năng lượng trên 12 nốt hòa âm phản ánh cấu trúc hợp âm chủ đạo.</p>
+                </div>
+              </div>
+
+              <div class="centroid-row">
+                <span data-i18n="centroidLabel">Spectral Centroid (Độ sáng âm sắc)</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <strong id="xai-centroid-hz" class="mono">-- Hz</strong>
+                  <span id="xai-centroid-tag" class="badge">--</span>
+                </div>
+              </div>
+
+              <p class="disclaimer-note" data-i18n="xaiDisclaimer">
+                Lưu ý khoa học: Các đặc trưng XAI mô tả nhóm tín hiệu âm học đặc trưng hỗ trợ mô hình phân loại, không phải bằng chứng nhân quả tuyệt đối.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- RECENT HISTORY QUICK STRIP -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <div class="card-title-icon">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                </svg>
+              </div>
+              <h3 class="card-title" data-i18n="recentHistoryTitle">Dự đoán gần đây</h3>
+            </div>
+            <button type="button" class="btn-secondary" onclick="switchTab('history')" data-i18n="viewAllHistory">Mở toàn bộ lịch sử</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th data-i18n="colTime">Thời gian</th>
+                  <th data-i18n="colFile">Tệp âm thanh</th>
+                  <th data-i18n="colGenre">Thể loại</th>
+                  <th data-i18n="colGate">Decision Gate</th>
+                  <th data-i18n="colConf">Độ tin cậy</th>
+                  <th data-i18n="colLatency">Độ trễ</th>
+                </tr>
+              </thead>
+              <tbody id="recent-history-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 2: CROSS-ENVIRONMENT DOMAIN ADAPTATION LAB
+           ================================================================ -->
+      <section id="tab-domain" class="tab-pane hidden stack-lg">
+        <!-- Pipeline Visual -->
+        <div class="card stack-md">
+          <div class="pipeline-strip">
+            <div class="pipeline-node">
+              <span class="badge badge-brand" data-i18n="pipeSrcTag">MIỀN NGUỒN • STUDIO</span>
+              <h4 style="margin:8px 0 4px;font-size:14px;" data-i18n="pipeSrcTitle">Âm thanh sạch (Clean)</h4>
+              <p style="margin:0;font-size:12px;color:var(--text-muted);" data-i18n="pipeSrcDesc">Bản thu chất lượng chuẩn, SNR cao, không bị méo dải tần.</p>
+            </div>
+            <div class="pipeline-arrow" aria-hidden="true">
+              <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"/>
+              </svg>
+            </div>
+            <div class="pipeline-node">
+              <span class="badge badge-warn" data-i18n="pipeChanTag">MÔ PHỎNG KÊNH ÂM HỌC</span>
+              <h4 style="margin:8px 0 4px;font-size:14px;" data-i18n="pipeChanTitle">Nhiễu màu + RIR + Micro</h4>
+              <p style="margin:0;font-size:12px;color:var(--text-muted);" data-i18n="pipeChanDesc">Trộn Pink/Brown noise theo SNR dB, tích chập vang phòng và lọc thông dải.</p>
+            </div>
+            <div class="pipeline-arrow" aria-hidden="true">
+              <svg width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"/>
+              </svg>
+            </div>
+            <div class="pipeline-node">
+              <span class="badge badge-purple" data-i18n="pipeTrgTag">MIỀN ĐÍCH • THỰC TẾ</span>
+              <h4 style="margin:8px 0 4px;font-size:14px;" data-i18n="pipeTrgTitle">Thiết bị / Môi trường ồn</h4>
+              <p style="margin:0;font-size:12px;color:var(--text-muted);" data-i18n="pipeTrgDesc">Đánh giá độ bền vững CoTMix trên âm thanh bị suy hao thực tế.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Lab Controls -->
+        <div class="card stack-md">
+          <div class="card-header" style="margin-bottom:0;">
+            <div class="card-title-group">
+              <div class="card-title-icon">
+                <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"/>
+                </svg>
+              </div>
+              <h3 class="card-title" data-i18n="labConfigTitle">Cấu hình Thử nghiệm Clean vs. Noisy</h3>
+            </div>
+          </div>
+
+          <div>
+            <span class="field-label" data-i18n="labProfileLabel">Môi trường âm học mục tiêu</span>
+            <div class="profile-grid">
+              <button type="button" id="profile-btn-clean" class="profile-card" onclick="selectLabProfile('clean')">
+                <div class="profile-card-title" data-i18n="profCleanTitle">1. Clean Studio</div>
+                <div class="profile-card-desc" data-i18n="profCleanDesc">Đối chứng gốc, không nhiễu.</div>
+              </button>
+              <button type="button" id="profile-btn-phone" class="profile-card" onclick="selectLabProfile('phone')">
+                <div class="profile-card-title" data-i18n="profPhoneTitle">2. Micro điện thoại</div>
+                <div class="profile-card-desc" data-i18n="profPhoneDesc">Lọc dải hẹp 300Hz–3.5kHz.</div>
+              </button>
+              <button type="button" id="profile-btn-cafe" class="profile-card active" onclick="selectLabProfile('cafe')">
+                <div class="profile-card-title" data-i18n="profCafeTitle">3. Quán Cafe</div>
+                <div class="profile-card-desc" data-i18n="profCafeDesc">Pink noise + vang nhẹ RT60 0.35s.</div>
+              </button>
+              <button type="button" id="profile-btn-street" class="profile-card" onclick="selectLabProfile('street')">
+                <div class="profile-card-title" data-i18n="profStreetTitle">4. Đường phố</div>
+                <div class="profile-card-desc" data-i18n="profStreetDesc">Brown noise xe cộ + lọc micro.</div>
+              </button>
+              <button type="button" id="profile-btn-reverb" class="profile-card" onclick="selectLabProfile('reverb')">
+                <div class="profile-card-title" data-i18n="profReverbTitle">5. Hội trường vang</div>
+                <div class="profile-card-desc" data-i18n="profReverbDesc">Dội phòng lớn RT60 0.70s.</div>
+              </button>
+            </div>
+          </div>
+
+          <div class="lab-controls-row">
+            <div>
+              <label for="lab-source-select" class="field-label" data-i18n="labSourceLabel">Nguồn âm thanh kiểm thử</label>
+              <select id="lab-source-select" class="select-input"></select>
+            </div>
+
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <label for="lab-snr-slider" class="field-label" style="margin:0;" data-i18n="labSnrLabel">Tỉ số tín hiệu trên nhiễu (SNR)</label>
+                <span id="lab-snr-display" class="badge badge-brand mono">8 dB</span>
+              </div>
+              <input id="lab-snr-slider" type="range" class="snr-slider" min="0" max="20" step="1" value="8" oninput="updateSnrDisplay(this.value)" />
+              <div class="snr-presets">
+                <button type="button" class="snr-chip mono" onclick="setSnrValue(0)">0 dB</button>
+                <button type="button" class="snr-chip mono" onclick="setSnrValue(5)">5 dB</button>
+                <button type="button" class="snr-chip mono" onclick="setSnrValue(10)">10 dB</button>
+                <button type="button" class="snr-chip mono" onclick="setSnrValue(15)">15 dB</button>
+              </div>
+            </div>
+
+            <div>
+              <button id="run-lab-btn" type="button" class="btn-primary" style="min-width:230px;" onclick="runDomainSimulation()">
+                <span id="lab-spinner" class="spinner hidden"></span>
+                <span id="lab-btn-text" data-i18n="labRunBtn">Mô phỏng &amp; So sánh A/B</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Lab Results Area -->
+        <div id="lab-empty-box" class="empty-state" data-i18n="labEmptyState">
+          Chọn một bản nhạc mẫu (hoặc tệp đã tải), điều chỉnh môi trường và mức SNR dB, sau đó bấm “Mô phỏng &amp; So sánh A/B” để nghe thử và đối chiếu trực tiếp.
+        </div>
+
+        <div id="lab-results-wrap" class="hidden stack-lg">
+          <div id="lab-verdict-banner" class="verdict-banner">
+            <div>
+              <div id="lab-verdict-title" style="font-size:14px;font-weight:800;"></div>
+              <div id="lab-verdict-sub" style="font-size:12px;color:var(--text-secondary);margin-top:3px;"></div>
+            </div>
+            <div id="lab-verdict-badges" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+          </div>
+
+          <div class="grid-2">
+            <!-- Clean Column -->
+            <div class="card stack-sm">
+              <div class="card-header" style="margin-bottom:4px;">
+                <h4 class="card-title" data-i18n="cleanColTitle">Bản gốc • Clean Studio</h4>
+                <span id="lab-clean-gate" class="badge">--</span>
+              </div>
+              <audio id="lab-clean-audio" class="ab-audio" controls></audio>
+              <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                <strong id="lab-clean-genre" style="font-size:22px;">--</strong>
+                <span id="lab-clean-conf" class="mono" style="font-size:18px;font-weight:800;color:var(--brand-primary);">--%</span>
+              </div>
+              <canvas id="lab-clean-spec" class="spec-canvas" width="480" height="136" style="height:136px;"></canvas>
+              <div id="lab-clean-probs" class="prob-list" style="margin-top:8px;"></div>
+            </div>
+
+            <!-- Noisy Column -->
+            <div class="card stack-sm">
+              <div class="card-header" style="margin-bottom:4px;">
+                <h4 class="card-title" data-i18n="noisyColTitle">Bản mô phỏng • Noisy Target</h4>
+                <span id="lab-noisy-gate" class="badge">--</span>
+              </div>
+              <audio id="lab-noisy-audio" class="ab-audio" controls></audio>
+              <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                <strong id="lab-noisy-genre" style="font-size:22px;">--</strong>
+                <span id="lab-noisy-conf" class="mono" style="font-size:18px;font-weight:800;color:var(--purple-text);">--%</span>
+              </div>
+              <canvas id="lab-noisy-spec" class="spec-canvas" width="480" height="136" style="height:136px;"></canvas>
+              <div id="lab-noisy-probs" class="prob-list" style="margin-top:8px;"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 3: DEDICATED HISTORY & ANALYTICS
+           ================================================================ -->
+      <section id="tab-history" class="tab-pane hidden stack-lg">
+        <!-- 4 KPI Cards -->
+        <div class="grid-4">
+          <div class="kpi-card">
+            <div class="kpi-label" data-i18n="kpiTotal">Tổng lượt dự đoán</div>
+            <div id="kpi-total" class="kpi-value mono">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label" data-i18n="kpiAvgConf">Độ tin cậy TB</div>
+            <div id="kpi-avg-conf" class="kpi-value mono">--%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label" data-i18n="kpiAvgLat">Độ trễ TB</div>
+            <div id="kpi-avg-lat" class="kpi-value mono">-- ms</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label" data-i18n="kpiOkRate">Tỉ lệ đạt ngưỡng OK</div>
+            <div id="kpi-ok-rate" class="kpi-value mono" style="color:var(--ok-text);">--%</div>
+          </div>
+        </div>
+
+        <!-- History Table Card -->
+        <div class="card stack-md">
+          <div class="toolbar-row">
+            <div class="toolbar-filters">
+              <input id="history-search" type="search" class="text-input" data-i18n-placeholder="searchPlaceholder" placeholder="Tìm theo tên tệp..." oninput="renderAllHistoryViews()" />
+              <select id="history-genre-filter" class="select-input" onchange="renderAllHistoryViews()"></select>
+              <select id="history-status-filter" class="select-input" onchange="renderAllHistoryViews()">
+                <option value="" data-i18n="filterAllStatus">Mọi Decision Gate</option>
+                <option value="OK">OK (≥80%)</option>
+                <option value="UNCERTAIN">UNCERTAIN (60–80%)</option>
+                <option value="FALLBACK">FALLBACK (&lt;60%)</option>
+              </select>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn-secondary" onclick="exportHistory('csv')" data-i18n="exportCsv">Xuất CSV</button>
+              <button type="button" class="btn-secondary" onclick="exportHistory('json')" data-i18n="exportJson">Xuất JSON</button>
+              <button id="clear-history-btn" type="button" class="btn-danger-ghost" onclick="toggleClearConfirm(true)" data-i18n="clearHistory">Xóa lịch sử</button>
+              <div id="clear-confirm-box" class="inline-confirm hidden">
+                <span data-i18n="confirmClearText">Xác nhận xóa toàn bộ?</span>
+                <button type="button" class="btn-danger-ghost" style="padding:3px 9px;" onclick="confirmClearHistory()" data-i18n="confirmYes">Xóa</button>
+                <button type="button" class="btn-secondary" style="padding:3px 9px;" onclick="toggleClearConfirm(false)" data-i18n="confirmCancel">Hủy</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th data-i18n="colTime">Thời gian</th>
+                  <th data-i18n="colFile">Tệp âm thanh</th>
+                  <th data-i18n="colGenre">Thể loại</th>
+                  <th data-i18n="colGate">Decision Gate</th>
+                  <th data-i18n="colConf">Độ tin cậy</th>
+                  <th data-i18n="colRunnerUp">Hạng 2</th>
+                  <th data-i18n="colLatency">Độ trễ</th>
+                  <th data-i18n="colActions">Chi tiết</th>
+                </tr>
+              </thead>
+              <tbody id="full-history-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 4: SYSTEM SPECS & LIVE TELEMETRY
+           ================================================================ -->
+      <section id="tab-settings" class="tab-pane hidden stack-lg">
+        <div class="grid-2">
+          <!-- Model & ONNX Parity -->
+          <div class="card stack-md">
+            <div class="card-header" style="margin-bottom:0;">
+              <div class="card-title-group">
+                <div class="card-title-icon">
+                  <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/>
+                  </svg>
+                </div>
+                <h3 class="card-title" data-i18n="modelCardTitle">Kiến trúc &amp; Độ chính xác ONNX</h3>
+              </div>
+              <span id="sys-parity-badge" class="badge badge-ok">--</span>
+            </div>
+
+            <div class="spec-kv-list">
+              <div class="spec-kv"><span data-i18n="specModelVersion">Phiên bản mô hình</span><strong id="sys-model-version" class="mono">--</strong></div>
+              <div class="spec-kv"><span data-i18n="specBackbone">Backbone phục vụ</span><strong id="sys-backbone" class="mono">--</strong></div>
+              <div class="spec-kv"><span data-i18n="specOnnxSize">Kích thước file ONNX</span><strong id="sys-onnx-size" class="mono">--</strong></div>
+              <div class="spec-kv"><span data-i18n="specInputShape">Kích thước Tensor đầu vào</span><strong id="sys-input-shape" class="mono">--</strong></div>
+              <div class="spec-kv"><span data-i18n="specFrontend">Cấu hình Frontend STFT/Mel</span><strong id="sys-frontend" class="mono">--</strong></div>
+              <div class="spec-kv"><span data-i18n="specParity">Đối chiếu Parity PyTorch ↔ ONNX</span><strong id="sys-parity" class="mono">--</strong></div>
+              <div class="spec-kv"><span data-i18n="specDevice">Thiết bị suy luận</span><strong id="sys-device" class="mono">--</strong></div>
+            </div>
+          </div>
+
+          <!-- Live Server Telemetry -->
+          <div class="card stack-md">
+            <div class="card-header" style="margin-bottom:0;">
+              <div class="card-title-group">
+                <div class="card-title-icon">
+                  <svg fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/>
+                  </svg>
+                </div>
+                <h3 class="card-title" data-i18n="telemetryCardTitle">Tài nguyên Máy chủ &amp; Render Free</h3>
+              </div>
+              <button type="button" class="btn-secondary" onclick="fetchTelemetry(true)" data-i18n="refreshBtn">Làm mới</button>
+            </div>
+
+            <div class="stack-sm">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px;">
+                <span data-i18n="specRamUsage">Bộ nhớ RAM RSS hiện tại</span>
+                <strong id="telemetry-ram-val" class="mono">-- MB / 512 MB</strong>
+              </div>
+              <div class="ram-meter-track">
+                <div id="telemetry-ram-bar" class="ram-meter-fill"></div>
+              </div>
+            </div>
+
+            <div class="spec-kv-list">
+              <div class="spec-kv"><span data-i18n="specApiPing">Độ trễ Ping /health</span><strong id="sys-ping" class="mono">-- ms</strong></div>
+              <div class="spec-kv"><span data-i18n="specUptime">Thời gian hoạt động (Uptime)</span><strong id="sys-uptime" class="mono">--</strong></div>
+              <div class="spec-kv"><span data-i18n="specSessionCount">Tổng suy luận trong phiên server</span><strong id="sys-pred-count" class="mono">0</strong></div>
+            </div>
+
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-secondary);cursor:pointer;">
+              <input id="auto-refresh-toggle" type="checkbox" onchange="toggleAutoTelemetry(this.checked)" />
+              <span data-i18n="autoRefreshLabel">Tự động cập nhật (10s)</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Gate Thresholds & Developer Endpoints -->
+        <div class="card stack-md">
+          <div class="card-header" style="margin-bottom:0;">
+            <h3 class="card-title" data-i18n="gateRefTitle">Cấu hình Decision Gate &amp; Đường dẫn API</h3>
+          </div>
+          <div class="grid-3">
+            <div class="xai-feature-card">
+              <span class="badge badge-ok">OK ≥ <span id="sys-thresh-ok">80%</span></span>
+              <p class="xai-feature-desc" data-i18n="gateOkAdvice">Độ tin cậy đạt ngưỡng sản xuất (≥80%). Hệ thống tự động chấp nhận nhãn dự đoán.</p>
+            </div>
+            <div class="xai-feature-card">
+              <span class="badge badge-warn">UNCERTAIN <span id="sys-thresh-unc">60%–80%</span></span>
+              <p class="xai-feature-desc" data-i18n="gateUncertainAdvice">Độ tin cậy nằm trong vùng 60–80%. Khuyến nghị kiểm tra lại qua phổ âm thanh hoặc mẫu rõ hơn.</p>
+            </div>
+            <div class="xai-feature-card">
+              <span class="badge badge-danger">FALLBACK &lt; 60%</span>
+              <p class="xai-feature-desc" data-i18n="gateFallbackAdvice">Độ tin cậy dưới 60% do nhiễu quá lớn hoặc pha trộn thể loại. Kích hoạt cơ chế an toàn FALLBACK.</p>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <a href="/docs" target="_blank" rel="noopener" class="btn-secondary mono" style="text-decoration:none;">OpenAPI Swagger (/docs)</a>
+            <a href="/health" target="_blank" rel="noopener" class="btn-secondary mono" style="text-decoration:none;">Health JSON (/health)</a>
+            <a href="/api/system-info" target="_blank" rel="noopener" class="btn-secondary mono" style="text-decoration:none;">System Info (/api/system-info)</a>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- History Detail Modal -->
+  <div id="history-modal" class="modal-backdrop hidden" onclick="closeHistoryModal(event)">
+    <div class="modal-card stack-md" onclick="event.stopPropagation()">
+      <div class="card-header" style="margin-bottom:0;">
+        <h3 class="card-title" data-i18n="modalTitle">Chi tiết kết quả dự đoán</h3>
+        <button type="button" class="btn-secondary" onclick="closeHistoryModal()" data-i18n="closeBtn">Đóng</button>
+      </div>
+      <div id="history-modal-body" class="stack-md"></div>
+    </div>
+  </div>
+
+  <audio id="global-audio-player" class="hidden"></audio>
+
+  <script src="/static/i18n.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

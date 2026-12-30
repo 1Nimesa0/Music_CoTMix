@@ -85,6 +85,7 @@ class MusicGenrePredictor:
 
         self.ort_session = None
         self.input_name = "spectrogram"
+        self.model_meta = {}
         # Kept for backward compatibility with fault-tolerance and confidence-gate tests
         self.feature_extractor = "onnx_encoder_uninitialized"
         self.classifier = _OnnxClassifierProxy()
@@ -115,6 +116,7 @@ class MusicGenrePredictor:
             try:
                 with open(meta_path, "r", encoding="utf-8") as f:
                     meta = json.load(f)
+                self.model_meta = meta
                 self.backbone_name = meta.get("backbone", self.backbone_name).lower()
                 self.model_version = meta.get("model_version", self.model_version)
                 self.class_names = meta.get("class_names", self.class_names)
@@ -146,10 +148,10 @@ class MusicGenrePredictor:
             print(f"[Inference Engine] Warning: Model '{path}' not found. Running in graceful fallback mode.")
             self.ort_session = None
 
-    def preprocess_audio(self, audio_data, sr=None):
+    def decode_mono_16k(self, audio_data, sr=None) -> np.ndarray:
         """
-        Ultra-fast (<15 ms) pure NumPy/SciPy audio preprocessing matching LogMelFrontend.
-        Returns (spec [1, 1, F, T] float32, explainability dict).
+        Decodes bytes, file path, or ndarray into a normalized mono 16kHz segment
+        of exact length `self.clip_len` (8.192s) matching the ONNX frontend window.
         """
         if isinstance(audio_data, (bytes, bytearray)):
             try:
@@ -208,6 +210,15 @@ class MusicGenrePredictor:
             y_seg = np.pad(y, (0, self.clip_len - len(y)), mode="wrap").astype(np.float32)
         else:
             y_seg = y[: self.clip_len].astype(np.float32)
+
+        return y_seg
+
+    def preprocess_audio(self, audio_data, sr=None):
+        """
+        Ultra-fast (<15 ms) pure NumPy/SciPy audio preprocessing matching LogMelFrontend.
+        Returns (spec [1, 1, F, T] float32, explainability dict).
+        """
+        y_seg = self.decode_mono_16k(audio_data, sr=sr)
 
         # STFT (center=True matching torch.stft)
         stft = librosa.stft(
@@ -269,7 +280,38 @@ class MusicGenrePredictor:
             "prominent_tags": ["MFCC", "Delta MFCC", "Chroma"],
         }
 
-    def predict(self, audio_input, sr=None):
+    def _build_spectrogram_preview(self, spec_2d: np.ndarray, out_bins: int = 32, out_frames: int = 64) -> dict:
+        """Downsamples the [n_mels, target_frames] Log-Mel spectrogram into a compact uint8 heatmap."""
+        arr = np.asarray(spec_2d, dtype=np.float32)
+        n_mels, n_frames = arr.shape
+        bin_idx = np.linspace(0, n_mels - 1, out_bins).astype(np.int32)
+        frame_idx = np.linspace(0, n_frames - 1, out_frames).astype(np.int32)
+
+        if n_mels % out_bins == 0 and n_frames % out_frames == 0:
+            pooled = arr.reshape(
+                out_bins, n_mels // out_bins, out_frames, n_frames // out_frames
+            ).mean(axis=(1, 3))
+        else:
+            pooled = arr[np.ix_(bin_idx, frame_idx)]
+
+        lo = float(np.min(pooled))
+        hi = float(np.max(pooled))
+        if hi - lo < 1e-6:
+            quantized = np.zeros_like(pooled, dtype=np.uint8)
+        else:
+            norm = np.clip((pooled - lo) / (hi - lo), 0.0, 1.0)
+            quantized = np.round(norm * 255.0).astype(np.uint8)
+
+        return {
+            "bins": out_bins,
+            "frames": out_frames,
+            "values": quantized.ravel().tolist(),
+            "sr": self.target_sr,
+            "duration_s": round(self.clip_len / float(self.target_sr), 2),
+            "fmax_hz": int(self.target_sr // 2),
+        }
+
+    def predict(self, audio_input, sr=None, include_spectrogram: bool = False):
         """Executes single-shot low-latency genre classification via ONNX Runtime."""
         t0 = time.time()
         try:
@@ -340,7 +382,7 @@ class MusicGenrePredictor:
 
         gc.collect()
 
-        return {
+        response = {
             "status": status,
             "predicted_genre": genre_display_name,
             "genre_sublabel": genre_sublabel,
@@ -388,3 +430,7 @@ class MusicGenrePredictor:
                 "description": "Các đặc trưng này hỗ trợ mô hình phân biệt màu sắc âm thanh, biến thiên theo thời gian và nội dung cao độ. Đây là mô tả nhóm đặc trưng, không phải bằng chứng nhân quả.",
             },
         }
+        if include_spectrogram:
+            spec_arr = spec_np.detach().cpu().numpy() if hasattr(spec_np, "detach") else np.asarray(spec_np)
+            response["spectrogram_preview"] = self._build_spectrogram_preview(spec_arr[0, 0])
+        return response
