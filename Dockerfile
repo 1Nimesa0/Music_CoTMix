@@ -22,13 +22,13 @@ RUN pip install --no-cache-dir --upgrade pip && \
 # Copy serving app, ONNX model artifact, and 10 demo audio samples (~9 MB instead of 1.9 GB)
 COPY app/ ./app/
 COPY configs/ ./configs/
-COPY models/checkpoints/music_cotmix_prod.onnx ./models/checkpoints/
-COPY models/checkpoints/music_cotmix_prod.meta.json ./models/checkpoints/
+COPY models/checkpoints/efficientat.onnx ./models/checkpoints/
+COPY models/checkpoints/efficientat.meta.json ./models/checkpoints/
 COPY data/demo_samples/ ./data/demo_samples/
 
 ENV PORT=8000 \
-    BACKBONE=audiocnn \
-    MODEL_PATH=models/checkpoints/music_cotmix_prod.onnx \
+    BACKBONE=efficientat \
+    MODEL_PATH=models/checkpoints/efficientat.onnx \
     DEVICE=cpu \
     ORT_THREADS=2 \
     CONFIDENCE_THRESHOLD=0.80 \

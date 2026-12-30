@@ -8,12 +8,12 @@ Engineered for Render Free Tier (512 MB RAM, shared CPU):
     and fast acoustic XAI features (MFCC, Delta MFCC, Chroma, Spectral Centroid).
 """
 
-import gc
 import io
 import json
 import os
 import tempfile
 import time
+from dataclasses import dataclass
 from math import gcd
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -32,6 +32,13 @@ DEFAULT_CLASSES = [
     "blues", "classical", "country", "disco", "hiphop",
     "jazz", "metal", "pop", "reggae", "rock",
 ]
+
+
+@dataclass
+class AudioWindows:
+    segments: list
+    starts: list
+    duration: float
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
@@ -70,7 +77,7 @@ class MusicGenrePredictor:
         self.backbone_name = (backbone or os.getenv("BACKBONE", "audiocnn")).lower()
         self.class_names = list(DEFAULT_CLASSES)
 
-        default_onnx = os.path.join("models", "checkpoints", "music_cotmix_prod.onnx")
+        default_onnx = os.path.join("models", "checkpoints", "efficientat.onnx")
         self.checkpoint_path = checkpoint_path or os.getenv("MODEL_PATH", default_onnx)
         self.model_version = f"cotmix-{self.backbone_name}-onnx-v2.0.0"
 
@@ -82,6 +89,11 @@ class MusicGenrePredictor:
         self.n_mels = 128
         self.target_frames = 256
         self.norm_mode = "db_clip"
+        self.fmin, self.fmax = 0., 8000.
+        self.pad_mode = "reflect"
+        self.max_windows = int(os.getenv("DEMO_WINDOWS", "3"))
+        if self.max_windows not in (1, 3, 5):
+            raise ValueError("DEMO_WINDOWS must be 1, 3 or 5")
 
         self.ort_session = None
         self.input_name = "spectrogram"
@@ -91,11 +103,19 @@ class MusicGenrePredictor:
         self.classifier = _OnnxClassifierProxy()
 
         self._load_weights()
+        if self.ort_session is not None:
+            dims = self.ort_session.get_inputs()[0].shape
+            if dims[-2:] != [self.n_mels, self.target_frames] or self.class_names != DEFAULT_CLASSES:
+                raise ValueError("ONNX input shape or label order does not match model metadata")
+        self.temperature = float(self.model_meta.get("temperature", 1.))
+        self.aggregation = self.model_meta.get("aggregation", "probabilities")
+        if not np.isfinite(self.temperature) or self.temperature <= 0:
+            raise ValueError("Invalid temperature")
         self._init_filterbanks()
 
     def _init_filterbanks(self):
         self.mel_basis = librosa.filters.mel(
-            sr=self.target_sr, n_fft=self.n_fft, n_mels=self.n_mels, fmin=0.0, fmax=8000.0
+            sr=self.target_sr, n_fft=self.n_fft, n_mels=self.n_mels, fmin=self.fmin, fmax=self.fmax
         ).astype(np.float32)
         self.window = np.hanning(self.n_fft + 1)[:-1].astype(np.float32)
         try:
@@ -127,8 +147,11 @@ class MusicGenrePredictor:
                 self.n_mels = int(fe.get("n_mels", self.n_mels))
                 self.target_frames = int(fe.get("target_frames", self.target_frames))
                 self.norm_mode = str(fe.get("norm_mode", self.norm_mode))
-            except Exception as e:
-                print(f"[Inference Engine] Warning: Could not read metadata '{meta_path}': {e}")
+                self.fmin = float(fe.get("fmin", self.fmin))
+                self.fmax = float(fe.get("fmax", self.fmax))
+                self.pad_mode = fe.get("pad_mode", self.pad_mode)
+            except (OSError, TypeError, ValueError) as e:
+                raise ValueError(f"Cannot read model metadata: {meta_path}") from e
 
         if os.path.exists(path):
             try:
@@ -213,16 +236,62 @@ class MusicGenrePredictor:
 
         return y_seg
 
-    def preprocess_audio(self, audio_data, sr=None):
+    def windows(self, source, sr=None, count=None):
+        """Read bounded slices from seekable files, retaining original timestamps."""
+        if isinstance(source, AudioWindows):
+            return source
+        count = count or self.max_windows
+
+        def select(length, rate, read):
+            size = round(rate * self.clip_len / self.target_sr)
+            span = max(0, length - size)
+            # Avoid near-identical windows when the microphone recording is short.
+            n = min(count, 1 + int(span / (size * .5)))
+            offsets = [span // 2] if n == 1 else np.linspace(0, span, n, dtype=int)
+            segments, starts = [], []
+            for offset in offsets:
+                y = read(int(offset), size)
+                if not y.size or np.max(np.abs(y)) < .003:
+                    continue
+                segments.append(self.decode_mono_16k(y, sr=rate))
+                starts.append(round(float(offset / rate), 4))
+            if not segments:
+                raise ValueError("Tín hiệu quá nhỏ hoặc im lặng. Vui lòng chọn đoạn nhạc rõ hơn.")
+            return AudioWindows(segments, starts, length / rate)
+
+        if isinstance(source, np.ndarray):
+            return select(len(source), sr or self.target_sr, lambda i, n: source[i:i+n])
+        stream = io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source
+        try:
+            with sf.SoundFile(stream) as f:
+                def read(i, n):
+                    f.seek(i)
+                    return f.read(n, dtype="float32")
+                return select(len(f), f.samplerate, read)
+        except (sf.SoundFileError, OSError):
+            # Retain the existing decoder for codecs unsupported by libsndfile.
+            segment = self.decode_mono_16k(source, sr=sr)
+            return AudioWindows([segment], [None], len(segment) / self.target_sr)
+
+    def preprocess_audio(self, audio_data, sr=None, *, multi=False):
+        if multi:
+            windows = self.windows(audio_data, sr)
+            specs, info = zip(*(self._spectrum(x) for x in windows.segments))
+            representative = dict(info[len(info) // 2])
+            representative["starts"] = windows.starts
+            representative["duration"] = windows.duration
+            return np.concatenate(specs), representative
+        return self._spectrum(self.decode_mono_16k(audio_data, sr=sr))
+
+    def _spectrum(self, y_seg):
         """
         Ultra-fast (<15 ms) pure NumPy/SciPy audio preprocessing matching LogMelFrontend.
         Returns (spec [1, 1, F, T] float32, explainability dict).
         """
-        y_seg = self.decode_mono_16k(audio_data, sr=sr)
-
         # STFT (center=True matching torch.stft)
         stft = librosa.stft(
-            y_seg, n_fft=self.n_fft, hop_length=self.hop_length, window="hann", center=True
+            y_seg, n_fft=self.n_fft, hop_length=self.hop_length, window="hann", center=True,
+            pad_mode=self.pad_mode
         )
         power_spec = (np.abs(stft) ** 2).astype(np.float32)  # [n_fft//2+1, T]
         mel = np.matmul(self.mel_basis, power_spec)  # [n_mels, T]
@@ -235,7 +304,9 @@ class MusicGenrePredictor:
             spec = np.clip((log_mel + 40.0) / 40.0, -1.0, 1.0)
         elif self.norm_mode == "log_efficientat":
             spec = np.log(mel + 1e-5)
-            spec = (spec - np.mean(spec)) / max(float(np.std(spec)), 1e-5)
+            spec = (spec - np.mean(spec)) / max(float(np.std(spec, ddof=1)), 1e-5)
+        elif self.norm_mode == "ast_fbank":
+            spec = (np.log(np.maximum(mel, 1e-6)) + 4.2677393) / (4.5689974 * 2)
         else:
             spec = 10.0 * np.log10(np.maximum(mel, 1e-10))
 
@@ -312,10 +383,10 @@ class MusicGenrePredictor:
         }
 
     def predict(self, audio_input, sr=None, include_spectrogram: bool = False):
-        """Executes single-shot low-latency genre classification via ONNX Runtime."""
+        """Score one track, aggregating independently classified windows."""
         t0 = time.time()
         try:
-            spec_np, explain_info = self.preprocess_audio(audio_input, sr=sr)
+            spec_np, explain_info = self.preprocess_audio(audio_input, sr=sr, multi=True)
         except Exception as e:
             return {
                 "status": "FALLBACK",
@@ -327,19 +398,32 @@ class MusicGenrePredictor:
         if self.ort_session is not None:
             if hasattr(spec_np, "detach"):
                 spec_np = spec_np.detach().cpu().numpy().astype(np.float32)
-            raw_logits = self.ort_session.run(None, {self.input_name: spec_np})[0]
+            raw_logits = np.concatenate([
+                self.ort_session.run(None, {self.input_name: spec[None]})[0]
+                for spec in spec_np
+            ])
         else:
             if hasattr(spec_np, "detach"):
                 spec_np = spec_np.detach().cpu().numpy().astype(np.float32)
             rng = np.random.RandomState(int(abs(float(np.sum(spec_np))) * 100) % (2**31 - 1))
             raw_logits = rng.randn(1, len(self.class_names)).astype(np.float32)
 
-        logits_out = self.classifier.forward(raw_logits)
+        logits_out = self.classifier.forward(raw_logits / self.temperature)
         if hasattr(logits_out, "detach"):
             logits_arr = logits_out.detach().cpu().numpy()
         else:
             logits_arr = np.asarray(logits_out, dtype=np.float32)
-        probs = _softmax(logits_arr.reshape(-1))
+        logits = logits_arr.reshape(-1, len(self.class_names))
+        scores = np.stack([_softmax(row) for row in logits])
+        probs = _softmax(logits.mean(axis=0)) if self.aggregation == "logits" else scores.mean(axis=0)
+        starts = explain_info.get("starts", [0.0])
+        windows = []
+        for start, row in zip(starts, scores):
+            end = None if start is None else round(min(
+                start + self.clip_len / self.target_sr, explain_info.get("duration", float("inf"))
+            ), 4)
+            windows.append(dict(start_s=start, end_s=end, genre=self.class_names[int(row.argmax())],
+                                confidence=round(float(row.max()), 4)))
 
         latency_ms = round((time.time() - t0) * 1000, 2)
         top_idx = int(np.argmax(probs))
@@ -380,8 +464,6 @@ class MusicGenrePredictor:
             genre_display_name, f"Nhạc {genre_display_name} • Nhãn dự đoán hàng đầu"
         )
 
-        gc.collect()
-
         response = {
             "status": status,
             "predicted_genre": genre_display_name,
@@ -390,7 +472,11 @@ class MusicGenrePredictor:
             "top_predictions": top_predictions,
             "all_predictions": all_predictions,
             "model_version": self.model_version,
-            "backbone": f"{self.backbone_name.upper()} (ONNX Runtime CPU — Render Free)",
+            "backbone": f"{self.backbone_name.upper()} (ONNX Runtime CPU)",
+            "windows": windows,
+            "window_count": len(windows),
+            "aggregation": self.aggregation,
+            "preview_window": len(windows) // 2,
             "latency_ms": latency_ms,
             "device": str(self.device),
             "domain_pipeline": {
@@ -432,5 +518,5 @@ class MusicGenrePredictor:
         }
         if include_spectrogram:
             spec_arr = spec_np.detach().cpu().numpy() if hasattr(spec_np, "detach") else np.asarray(spec_np)
-            response["spectrogram_preview"] = self._build_spectrogram_preview(spec_arr[0, 0])
+            response["spectrogram_preview"] = self._build_spectrogram_preview(spec_arr[len(spec_arr)//2, 0])
         return response

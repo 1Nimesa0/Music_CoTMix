@@ -77,9 +77,11 @@ class TestDomainShiftRobustness:
 
     @pytest.fixture(scope="class")
     def clean_blues_audio(self):
-        """Load blues_0001.wav as (y_array, sample_rate). Fallback to 440Hz tone."""
+        """Use a real blues clip in CI as well as on a training workstation."""
         import os
         path = os.path.join("data", "audio", "blues", "blues_0001.wav")
+        if not os.path.exists(path):
+            path = os.path.join("data", "demo_samples", "blues_demo.wav")
         if os.path.exists(path):
             y, sr = sf.read(path, dtype="float32")
             if y.ndim > 1:

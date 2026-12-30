@@ -22,7 +22,7 @@ from app.acoustic_sim import (
     encode_wav_pcm16,
     simulate_domain_shift,
 )
-from app.service import DEFAULT_CLASSES, MusicGenrePredictor
+from app.service import AudioWindows, DEFAULT_CLASSES, MusicGenrePredictor
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
@@ -35,7 +35,7 @@ VALID_GENRES = set(DEFAULT_CLASSES)
 MAX_SIM_FILE_BYTES = 15 * 1024 * 1024  # 15 MB guard for simulation endpoint
 
 app = FastAPI(
-    title="Cross-Environment Music Genre Recognition API (CoTMix + AudioCNN)",
+    title="Cross-Environment Music Genre Recognition API (CoTMix)",
     description="Online low-latency ONNX inference engine optimized for Render free/starter instances.",
     version="2.3.0",
 )
@@ -64,6 +64,9 @@ def get_predictor() -> MusicGenrePredictor:
             backbone=backbone,
             confidence_threshold=conf_thresh,
         )
+        if predictor.ort_session is None:
+            predictor = None
+            raise RuntimeError("No usable ONNX model. Check MODEL_PATH before serving predictions.")
         print(
             f"[API Startup] Loaded {predictor.model_version} with backbone "
             f"'{predictor.backbone_name}' on {predictor.device}."
@@ -77,10 +80,15 @@ def startup_event():
 
 
 def _resolve_sample_path(genre: str):
-    """Resolves a whitelisted WAV sample from data/audio/<genre> or lean Docker data/demo_samples/."""
+    """Use the same packaged samples locally and in the deployed app."""
     g = (genre or "").lower().strip()
     if g not in VALID_GENRES:
         raise HTTPException(status_code=404, detail="Thể loại mẫu không tồn tại")
+
+    demo_dir = os.path.join("data", "demo_samples")
+    demo_name = f"{g}_demo.wav"
+    if os.path.isdir(demo_dir) and demo_name in os.listdir(demo_dir):
+        return os.path.join(demo_dir, demo_name), demo_name
 
     genre_dir = os.path.join("data", "audio", g)
     if os.path.isdir(genre_dir):
@@ -88,10 +96,6 @@ def _resolve_sample_path(genre: str):
         if not files:
             raise HTTPException(status_code=404, detail="Không tìm thấy file mẫu")
         return os.path.join(genre_dir, files[0]), files[0]
-
-    demo_path = os.path.join("data", "demo_samples", f"{g}_demo.wav")
-    if os.path.isfile(demo_path):
-        return demo_path, os.path.basename(demo_path)
 
     raise HTTPException(status_code=404, detail="Thể loại mẫu không tồn tại")
 
@@ -117,7 +121,7 @@ def health_check():
         "backbone": p.backbone_name,
         "device": str(p.device),
         "ram_usage_mb": round(mem, 1),
-        "render_optimized": True,
+        "render_optimized": p.backbone_name != "pannscnn14",
         "classes": p.class_names,
     }
 
@@ -134,7 +138,7 @@ def system_info():
         "backbone": p.backbone_name,
         "device": str(p.device),
         "ram_usage_mb": round(mem, 1),
-        "ram_budget_mb": 512.0,
+        "ram_budget_mb": None if p.backbone_name == "pannscnn14" else 512.0,
         "onnx_size_mb": meta.get("onnx_size_mb"),
         "input_shape": meta.get("input_shape", [1, 1, p.n_mels, p.target_frames]),
         "frontend": meta.get(
@@ -150,6 +154,9 @@ def system_info():
         ),
         "parity": meta.get("parity"),
         "confidence_threshold": p.confidence_threshold,
+        "max_windows": p.max_windows,
+        "temperature": p.temperature,
+        "aggregation": p.aggregation,
         "uncertain_threshold": p.uncertain_threshold,
         "classes": p.class_names,
         "profiles": list(SUPPORTED_PROFILES),
@@ -219,16 +226,20 @@ def _run_domain_simulation(
     seed: int,
 ) -> dict:
     """Decodes audio, runs acoustic simulation, predicts Clean vs Noisy, and returns A/B payload."""
-    clean_seg = p.decode_mono_16k(audio_source)
-    noisy_seg, sim_meta = simulate_domain_shift(
-        clean_seg, sr=p.target_sr, profile=profile, snr_db=snr_db, seed=seed
-    )
+    clean = p.windows(audio_source)
+    simulations = [
+        simulate_domain_shift(segment, sr=p.target_sr, profile=profile, snr_db=snr_db, seed=seed)
+        for segment in clean.segments
+    ]
+    noisy = AudioWindows([segment for segment, _ in simulations], clean.starts, clean.duration)
+    sim_meta = simulations[0][1]
+    clean_res = p.predict(clean, include_spectrogram=True)
+    noisy_res = p.predict(noisy, include_spectrogram=True)
 
-    clean_res = p.predict(clean_seg, sr=p.target_sr, include_spectrogram=True)
-    noisy_res = p.predict(noisy_seg, sr=p.target_sr, include_spectrogram=True)
-
-    clean_wav = encode_wav_pcm16(clean_seg, sr=p.target_sr)
-    noisy_wav = encode_wav_pcm16(noisy_seg, sr=p.target_sr)
+    # Playback and spectral preview refer to the same window in both conditions.
+    preview = len(clean.segments) // 2
+    clean_wav = encode_wav_pcm16(clean.segments[preview], sr=p.target_sr)
+    noisy_wav = encode_wav_pcm16(noisy.segments[preview], sr=p.target_sr)
 
     clean_genre = clean_res.get("predicted_genre")
     noisy_genre = noisy_res.get("predicted_genre")
@@ -301,6 +312,8 @@ async def simulate_domain_endpoint(
         return JSONResponse(content=payload)
     except HTTPException:
         raise
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi mô phỏng xuyên môi trường: {str(e)}")
 

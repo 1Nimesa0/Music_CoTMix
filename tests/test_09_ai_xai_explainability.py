@@ -136,8 +136,15 @@ class TestXAIExplainability:
         classical_path = resolve_sample_wav("classical")
         metal_path = resolve_sample_wav("metal")
 
-        if not (classical_path and metal_path):
-            pytest.skip("Audio reference tracks not found")
+        # The public presets are different recordings and have no guaranteed
+        # spectral ordering. Use known reference frequencies in a lean checkout.
+        if not (classical_path and metal_path) or any(
+            path.endswith("_demo.wav") for path in (classical_path, metal_path)
+        ):
+            for frequency in (550, 1500):
+                _, features = predictor.preprocess_audio(_make_tone_bytes(frequency))
+                assert features["spectral_centroid_hz"] == pytest.approx(frequency, abs=5)
+            return
 
         _, xai_classical = predictor.preprocess_audio(classical_path)
         _, xai_metal = predictor.preprocess_audio(metal_path)

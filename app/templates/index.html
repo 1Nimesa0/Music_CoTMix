@@ -5,10 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Music DOMAIN AI — Cross-Environment Music Genre Recognition (CoTMix)</title>
   <link rel="stylesheet" href="/static/styles.css" />
-  <!-- Optional system-fallback web fonts (gracefully offline-capable) -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/studio.css" />
 </head>
 <body>
   <!-- Toast Container -->
@@ -204,7 +201,7 @@
                   </svg>
                 </button>
                 <div class="waveform-canvas-wrap">
-                  <canvas id="waveform-canvas" class="waveform-canvas" width="520" height="44"></canvas>
+                  <canvas id="waveform-canvas" class="waveform-canvas" width="520" height="62" tabindex="0" role="slider" aria-label="Tua / Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></canvas>
                 </div>
                 <div class="player-meta">
                   <span id="player-time-display" class="player-time mono">0:00 / 0:00</span>
@@ -233,7 +230,7 @@
           </div>
 
           <!-- RIGHT CARD: PREDICTION RESULT + 3-TIER DECISION GATE -->
-          <div class="card stack-md" style="justify-content: space-between;">
+          <div id="result-card" class="card stack-md" aria-live="polite">
             <div class="stack-md">
               <div class="card-header" style="margin-bottom: 0;">
                 <div class="card-title-group">
@@ -247,6 +244,11 @@
                 <span id="status-pill-badge" class="badge" data-i18n="statusWaiting">Chờ dữ liệu</span>
               </div>
 
+              <div class="record-sleeve">
+                <div class="vinyl" aria-hidden="true"><span>CoTMix</span></div>
+                <strong data-i18n="idleTitle"></strong>
+                <p data-i18n="idleHint"></p>
+              </div>
               <!-- Hero Result -->
               <div class="hero-result">
                 <div class="hero-genre-left">
@@ -304,6 +306,8 @@
               </div>
             </div>
 
+            <div id="segments"></div>
+            <button type="button" class="btn-secondary" id="compare-current" data-i18n="compareCurrent"></button>
             <!-- Footer Telemetry Strip -->
             <div style="display:flex;align-items:center;justify-content:space-between;padding-top:12px;border-top:1px solid var(--border-subtle);font-size:12px;color:var(--text-muted);">
               <div style="display:flex;align-items:center;gap:7px;">
@@ -329,7 +333,7 @@
                 <p class="card-subtitle" data-i18n="xaiPanelSub">Trực quan hóa chính ma trận Log-Mel [128×256] đưa vào AudioCNN và nhóm đặc trưng âm học nổi bật.</p>
               </div>
             </div>
-            <span class="badge badge-brand mono">128 Mels × 256 Frames</span>
+            <span id="model-badge" class="badge badge-brand mono"></span>
           </div>
 
           <div class="spec-layout">

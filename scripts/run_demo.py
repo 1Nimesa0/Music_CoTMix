@@ -28,6 +28,10 @@ def check_demo(port):
 
 
 async def main():
+    local_model = os.path.join("models", "local", "panns.onnx")
+    if os.path.isfile(local_model) and not os.getenv("MODEL_PATH"):
+        os.environ["MODEL_PATH"] = local_model
+        os.environ.setdefault("ORT_THREADS", str(min(6, os.cpu_count() or 2)))
     server = uvicorn.Server(uvicorn.Config("app.main:app", log_level="warning"))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

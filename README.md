@@ -3,10 +3,16 @@
 [![Python 3.11 / 3.13](https://img.shields.io/badge/Python-3.11%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![ONNX Runtime](https://img.shields.io/badge/Serving-ONNX%20Runtime%20CPU-005CED.svg)](https://onnxruntime.ai/)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI%20%2B%20Uvicorn-009688.svg)](https://fastapi.tiangolo.com/)
-[![Pytest](https://img.shields.io/badge/Tests-95%2F95%20Passing-2ea44f.svg)](tests/)
+[![Pytest](https://img.shields.io/badge/Tests-pytest-2ea44f.svg)](tests/)
 [![Render Free](https://img.shields.io/badge/Deploy-Render%20Free%20(512MB)-46E3B7.svg)](render.yaml)
 
-> **Version:** `v2.0.0` (`cotmix-audiocnn-onnx-v2.0.0`) · **Last Updated:** `2026-11-29` · **Maintainer:** AI & Data Science Engineering Team (TLU)
+> **Demo v2.1.0** · 2026-12-30 · AI & Data Science Engineering Team (TLU)
+
+### Current demo
+
+The web service uses EfficientAT. On Windows, launch `Demo.exe` or run `python -m scripts.run_demo` from the project root. The launcher selects PANNsCNN14 when its local export is installed, otherwise it uses EfficientAT. Each prediction combines up to three windows. Click a timestamp to hear the corresponding audio.
+
+See [deployment and evaluation results](docs/demo-v21.md) for model selection, reproducible measurements and limitations. The historical experiments below document the original AudioCNN deployment.
 
 ### Project Links
 
@@ -277,8 +283,9 @@ curl http://localhost:8000/health
 | :--- | :--- | :--- | :--- |
 | `HOST` / `PORT` | String / Int | `0.0.0.0` / `8000` | Uvicorn bind host and port |
 | `DEVICE` | String | `cpu` | Inference device (`cpu` for ONNX Runtime on Render Free) |
-| `BACKBONE` | String | `audiocnn` | Active model architecture identifier |
-| `MODEL_PATH` | Path | `models/checkpoints/music_cotmix_prod.onnx` | Path to ONNX model (auto-loads sibling `.meta.json`) |
+| `BACKBONE` | String | `efficientat` | Model metadata takes precedence |
+| `MODEL_PATH` | Path | `models/checkpoints/efficientat.onnx` | Path to ONNX model (auto-loads sibling `.meta.json`) |
+| `DEMO_WINDOWS` | Integer | `3` | Maximum analysis windows per track (1, 3 or 5) |
 | `ORT_THREADS` | Int | `2` | ONNX Runtime `intra_op_num_threads` |
 | `CONFIDENCE_THRESHOLD` | Float | `0.80` | Minimum probability for `OK` status |
 | `UNCERTAIN_THRESHOLD` | Float | `0.60` | Minimum probability for `UNCERTAIN`; below this returns `FALLBACK` |

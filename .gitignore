@@ -27,6 +27,8 @@ Thumbs.db
 
 # Raw audio datasets & generated tensors (hosted on Kaggle, excluded from Git)
 data/audio/
+data/real_test/
+reports/demo_eval/
 data/esc50/
 data/MusicGenre/*.pt
 kaggle_bundle/
@@ -35,6 +37,7 @@ kaggle_bundle_kernel/
 # Local tools, large pretrained caches & legacy TorchScript artifacts
 tools/
 models/pretrained_cache/
+models/local/
 *.torchscript.pt
 
 # Generated reports, report-building scripts & local report assets

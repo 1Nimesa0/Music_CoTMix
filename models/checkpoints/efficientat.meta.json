@@ -1,0 +1,43 @@
+{
+  "backbone": "EfficientAT",
+  "model_version": "cotmix-efficientat-s0-onnx-v2.1.0",
+  "class_names": [
+    "blues",
+    "classical",
+    "country",
+    "disco",
+    "hiphop",
+    "jazz",
+    "metal",
+    "pop",
+    "reggae",
+    "rock"
+  ],
+  "onnx_file": "efficientat.onnx",
+  "onnx_size_mb": 16.07,
+  "input_shape": [
+    1,
+    1,
+    128,
+    820
+  ],
+  "frontend": {
+    "sample_rate": 16000,
+    "n_fft": 512,
+    "hop_length": 160,
+    "n_mels": 128,
+    "fmin": 0.0,
+    "fmax": 8000.0,
+    "pad_mode": "reflect",
+    "target_frames": 820,
+    "norm_mode": "log_efficientat"
+  },
+  "parity": {
+    "max_abs_diff": 4.649162292480469e-06,
+    "mean_abs_diff": 2.0921229406667408e-06,
+    "threshold": 0.0001,
+    "passed": true
+  },
+  "temperature": 8,
+  "aggregation": "logits"
+}

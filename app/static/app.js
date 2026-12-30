@@ -198,11 +198,11 @@
     const item = document.createElement("div");
     item.className = `toast-item ${kind}`;
     item.innerHTML = `
-      <div style="flex:1;">${message}</div>
+      <div style="flex:1;">${escapeHtml(message)}</div>
       <button type="button" style="border:none;background:transparent;color:var(--text-muted);font-size:16px;line-height:1;padding:0;" aria-label="Close">&times;</button>
     `;
     item.querySelector("button").onclick = () => item.remove();
-    container.appendChild(item);
+    container.replaceChildren(item);
 
     if (ttl > 0) {
       setTimeout(() => {
@@ -255,7 +255,30 @@
     return `${m}:${r}`;
   }
 
+  let sourceVersion = 0;
+  let labVersion = 0;
+  function clearLab() {
+    labVersion++;
+    state.lastLabResult = null;
+    for (const id of ["lab-clean-audio", "lab-noisy-audio"]) $(id).pause();
+    $("lab-results-wrap").classList.add("hidden");
+    $("lab-empty-box").classList.remove("hidden");
+  }
+  function changeSource() {
+    sourceVersion++;
+    state.lastPrediction = null;
+    state.waveformPeaks = null;
+    $("result-card").classList.remove("complete", "running");
+    $("status-pill-badge").className = "badge";
+    $("status-pill-badge").textContent = t("statusWaiting");
+    $("xai-panel-card").classList.add("hidden");
+    $("segments").replaceChildren();
+    drawWaveform(null, 0);
+    clearLab();
+  }
   window.setMode = function (mode) {
+    if (state.isRecording) window.toggleRecordState();
+    changeSource();
     state.mode = mode === "record" ? "record" : "upload";
     $("mode-upload-btn").classList.toggle("active", state.mode === "upload");
     $("mode-record-btn").classList.toggle("active", state.mode === "record");
@@ -288,6 +311,7 @@
     if (ev) ev.stopPropagation();
     state.uploadedFile = null;
     state.loadedPresetGenre = null;
+    changeSource();
     $("real-file-input").value = "";
     $("selected-file-pill").classList.add("hidden");
     $("drop-title").textContent = t("dropTitle");
@@ -358,25 +382,22 @@
     const url = URL.createObjectURL(blob);
     state.audioObjectUrl = url;
     attachAudioUrl(url, label);
-    blob.arrayBuffer().then((buf) => decodeWaveformBuffer(buf)).catch(() => {
-      state.waveformPeaks = buildFallbackPeaks(88);
-      drawWaveform(state.waveformPeaks, 0);
-    });
+    const version = sourceVersion;
+    blob.arrayBuffer().then((buf) => decodeWaveformBuffer(buf, version)).catch(() => {});
   }
 
   function loadAudioFromUrl(url, label) {
     revokePlayerUrl();
     attachAudioUrl(url, label);
+    const version = sourceVersion;
     fetch(url)
       .then((res) => res.arrayBuffer())
-      .then((buf) => decodeWaveformBuffer(buf))
-      .catch(() => {
-        state.waveformPeaks = buildFallbackPeaks(88);
-        drawWaveform(state.waveformPeaks, 0);
-      });
+      .then((buf) => decodeWaveformBuffer(buf, version))
+      .catch(() => {});
   }
 
   function attachAudioUrl(url, label) {
+    changeSource();
     audioPlayer.pause();
     state.isPlaying = false;
     $("main-play-svg").innerHTML = '<path d="M8 5v14l11-7z"/>';
@@ -385,10 +406,11 @@
     state.waveformProgress = 0;
   }
 
-  async function decodeWaveformBuffer(arrayBuffer) {
+  async function decodeWaveformBuffer(arrayBuffer, version) {
+    if (version !== sourceVersion) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
-      state.waveformPeaks = buildFallbackPeaks(88);
+      state.waveformPeaks = null;
       drawWaveform(state.waveformPeaks, state.waveformProgress);
       return;
     }
@@ -396,6 +418,7 @@
     try {
       ctx = new AudioCtx();
       const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      if (version !== sourceVersion) return;
       const ch = decoded.getChannelData(0);
       const bars = 96;
       const step = Math.max(1, Math.floor(ch.length / bars));
@@ -418,19 +441,12 @@
       }
       state.waveformPeaks = peaks;
     } catch (_e) {
-      state.waveformPeaks = buildFallbackPeaks(88);
+      if (version !== sourceVersion) return;
+      state.waveformPeaks = null;
     } finally {
       if (ctx) ctx.close().catch(() => {});
     }
     drawWaveform(state.waveformPeaks, state.waveformProgress);
-  }
-
-  function buildFallbackPeaks(n) {
-    const arr = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      arr[i] = 0.25 + 0.45 * Math.abs(Math.sin(i * 0.27) * Math.cos(i * 0.11));
-    }
-    return arr;
   }
 
   function drawWaveform(peaks, progress) {
@@ -448,6 +464,18 @@
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
+
+    canvas.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
+    if (audioPlayer.duration && state.lastPrediction?.windows) {
+      for (const win of state.lastPrediction.windows) {
+        if (win.start_s == null) continue;
+        const scale = w / audioPlayer.duration;
+        ctx.fillStyle = cursorColor;
+        ctx.globalAlpha = 0.16;
+        ctx.fillRect(win.start_s * scale, 0, (win.end_s - win.start_s) * scale, h);
+        ctx.globalAlpha = 1;
+      }
+    }
 
     const bars = peaks ? peaks.length : 84;
     const barGap = 2;
@@ -574,6 +602,9 @@
         state.processor.connect(mute);
         mute.connect(state.audioCtx.destination);
 
+        changeSource();
+        state.recordedFile = null;
+        resetAudioPlayer();
         state.isRecording = true;
         statusEl.textContent = t("recordActive");
         btnText.textContent = t("recordStop");
@@ -817,6 +848,8 @@
     const icon = $("predict-btn-icon");
     const statusPill = $("status-pill-badge");
 
+    const version = sourceVersion;
+    $("result-card").classList.add("running");
     state.isPredicting = true;
     btn.disabled = true;
     btnText.textContent = t("predictLoading");
@@ -830,6 +863,7 @@
 
     try {
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (version !== sourceVersion) return;
         try {
           let res;
           if (fileToSend) {
@@ -851,6 +885,7 @@
           }
 
           const data = await res.json();
+          if (version !== sourceVersion) return;
           if (data.error) throw new Error(data.error);
 
           state.lastPrediction = data;
@@ -875,13 +910,14 @@
         }
       }
 
-      if (lastError) {
+      if (lastError && version === sourceVersion) {
         statusPill.className = "badge badge-danger";
         statusPill.textContent = t("statusError");
         showToast(lastError.message, "error", 6500);
       }
     } finally {
       state.isPredicting = false;
+      $("result-card").classList.remove("running");
       btn.disabled = false;
       btnText.textContent = t("predictBtn");
       spinner.classList.add("hidden");
@@ -890,6 +926,25 @@
   };
 
   function renderPredictionResult(data) {
+    $("result-card").classList.add("complete");
+    $("xai-panel-card").classList.remove("hidden");
+    $("model-badge").textContent = data.model_version;
+    const segments = $("segments");
+    segments.replaceChildren();
+    for (const win of data.windows || []) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.disabled = win.start_s == null;
+      const time = document.createElement("small");
+      time.textContent = button.disabled ? "—" : formatTime(win.start_s) + " – " + formatTime(win.end_s);
+      button.append(time, capitalize(win.genre) + " · " + Math.round(win.confidence * 100) + "%");
+      button.onclick = () => {
+        audioPlayer.currentTime = win.start_s;
+        if (audioPlayer.paused) togglePlay();
+      };
+      segments.append(button);
+    }
+    drawWaveform(state.waveformPeaks, state.waveformProgress);
     const genre = data.predicted_genre || "--";
     const conf = Number(data.confidence || 0);
     const confPct = (conf * 100).toFixed(1);
@@ -914,7 +969,7 @@
     $("gate-advice").textContent = gate.advice;
 
     $("domain-dot").className = "status-dot online";
-    $("domain-text").textContent = t("cotmixAdapted");
+    $("domain-text").textContent = data.backbone?.split(" (")[0] || t("cotmixAdapted");
     $("result-latency").textContent = `${data.latency_ms || 0} ms • ${(data.device || "cpu").toUpperCase()}`;
 
     // Probabilities (Top 3 vs All 10)
@@ -1013,7 +1068,7 @@
     GENRES.forEach((g) => {
       const opt = document.createElement("option");
       opt.value = g;
-      opt.textContent = `GTZAN Sample • ${capitalize(g)} (${g}_demo.wav)`;
+      opt.textContent = `${capitalize(g)} · ${g}_demo.wav`;
       sel.appendChild(opt);
     });
 
@@ -1038,6 +1093,7 @@
   };
 
   window.updateSnrDisplay = function (val) {
+    clearLab();
     state.labSnr = Number(val);
     $("lab-snr-display").textContent = `${state.labSnr} dB`;
   };
@@ -1056,6 +1112,7 @@
 
   window.runDomainSimulation = async function () {
     if (state.labRunning) return;
+    const version = labVersion;
     const selVal = $("lab-source-select").value;
     const btn = $("run-lab-btn");
     const btnText = $("lab-btn-text");
@@ -1086,6 +1143,7 @@
         throw new Error(err.detail || "HTTP " + res.status);
       }
       const data = await res.json();
+      if (version !== labVersion) return;
       state.lastLabResult = data;
       renderLabComparison(data);
       showToast(
@@ -1096,7 +1154,7 @@
         data.comparison.genre_preserved ? "success" : "warning"
       );
     } catch (err) {
-      showToast(err.message, "error");
+      if (version === labVersion) showToast(err.message, "error");
     } finally {
       state.labRunning = false;
       btn.disabled = false;
@@ -1410,13 +1468,15 @@
       statusText.textContent = `${t("apiOnline")} • ${pingMs} ms`;
 
       const ram = Number(sys.ram_usage_mb || health.ram_usage_mb || 0);
-      const budget = Number(sys.ram_budget_mb || 512);
-      const ramPct = Math.min(100, (ram / budget) * 100);
+      const budget = Number(sys.ram_budget_mb);
+      const ramPct = budget ? Math.min(100, (ram / budget) * 100) : 0;
 
       $("sidebar-model-tag").textContent = (sys.backbone || "audiocnn").toUpperCase() + " ONNX";
       $("sidebar-ram-tag").textContent = `${ram.toFixed(1)} MB`;
 
-      $("telemetry-ram-val").textContent = `${ram.toFixed(1)} MB / ${budget.toFixed(0)} MB (${ramPct.toFixed(0)}%)`;
+      $("telemetry-ram-val").textContent = budget
+        ? `${ram.toFixed(1)} MiB / ${budget.toFixed(0)} MiB (${ramPct.toFixed(0)}%)`
+        : `${ram.toFixed(1)} MiB · Local`;
       $("telemetry-ram-bar").style.width = `${ramPct}%`;
       $("sys-ping").textContent = `${pingMs} ms`;
       $("sys-model-version").textContent = sys.model_version || "--";
@@ -1474,6 +1534,22 @@
   // Initialization & Event Listeners
   // --------------------------------------------------------------------------
   function init() {
+    $("xai-panel-card").classList.add("hidden");
+    $("compare-current").onclick = () => {
+      switchTab("domain");
+      populateLabSourceSelect();
+      $("lab-source-select").value = state.mode === "record" || state.uploadedFile
+        ? "__active_file__" : state.loadedPresetGenre;
+      clearLab();
+      $("run-lab-btn").focus();
+    };
+    $("lab-source-select").addEventListener("change", clearLab);
+    $("waveform-canvas").addEventListener("keydown", e => {
+      if (!audioPlayer.duration || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+      e.preventDefault();
+      audioPlayer.currentTime = Math.max(0, Math.min(audioPlayer.duration,
+        audioPlayer.currentTime + (e.key === "ArrowLeft" ? -5 : 5)));
+    });
     renderPresetButtons();
     applyTheme(state.theme);
     setLanguage(state.lang);

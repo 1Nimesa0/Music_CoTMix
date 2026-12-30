@@ -36,6 +36,9 @@ class LogMelFrontend(nn.Module):
         self.n_fft = n_fft
         self.hop_length = hop_length
         self.n_mels = n_mels
+        self.fmin = fmin
+        self.fmax = fmax
+        self.pad_mode = "reflect"
         self.target_frames = target_frames
         self.norm_mode = norm_mode
 
@@ -60,6 +63,7 @@ class LogMelFrontend(nn.Module):
             hop_length=self.hop_length,
             window=self.window,
             center=True,
+            pad_mode=self.pad_mode,
             return_complex=True,
         )
         power = stft.abs().pow(2)  # [B, n_fft//2+1, T]

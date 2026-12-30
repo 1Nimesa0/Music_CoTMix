@@ -39,7 +39,12 @@ def export_onnx(
     output_dir: str = "models/checkpoints",
     output_name: str = "music_cotmix_prod",
     parity_out: str = "docs/report/evidence/E9/onnx_parity.json",
+    temperature: float = 1.0,
+    aggregation: str = "probabilities",
+    model_version: str = "",
 ):
+    if not np.isfinite(temperature) or temperature <= 0 or aggregation not in ("probabilities", "logits"):
+        raise ValueError("Invalid inference configuration")
     cfg = MusicGenre()
     cfg.pretrained = False
     fe = get_backbone_class(backbone_name)(cfg).eval()
@@ -49,7 +54,9 @@ def export_onnx(
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
     print(f"[Export] Loading checkpoint '{checkpoint_path}' for backbone '{backbone_name}'...")
-    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if ckpt.get("configs", {}).get("class_names", cfg.class_names) != cfg.class_names:
+        raise ValueError("Checkpoint uses a different label order")
     state_dict = ckpt.get("model_dict", ckpt)
 
     fe_dict, cls_dict = {}, {}
@@ -63,9 +70,8 @@ def export_onnx(
         elif k.startswith("network.1."):
             cls_dict[k[len("network.1.") :]] = v
 
-    missing_fe, unexpected_fe = fe.load_state_dict(fe_dict, strict=False)
-    missing_cls, unexpected_cls = cls.load_state_dict(cls_dict, strict=False)
-    print(f"[Export] Loaded weights (missing_fe={len(missing_fe)}, missing_cls={len(missing_cls)})")
+    fe.load_state_dict(fe_dict, strict=True)
+    cls.load_state_dict(cls_dict, strict=True)
 
     wrapper = SpectrogramToLogits(fe, cls).eval()
 
@@ -105,7 +111,9 @@ def export_onnx(
     fe_front = fe.frontend
     meta = {
         "backbone": backbone_name,
-        "model_version": f"cotmix-{backbone_name.lower()}-onnx-v2.0.0",
+        "model_version": model_version or f"cotmix-{backbone_name.lower()}-onnx-v2.0.0",
+        "temperature": temperature,
+        "aggregation": aggregation,
         "class_names": cfg.class_names,
         "onnx_file": os.path.basename(onnx_path),
         "onnx_size_mb": onnx_size_mb,
@@ -115,6 +123,9 @@ def export_onnx(
             "n_fft": fe_front.n_fft,
             "hop_length": fe_front.hop_length,
             "n_mels": fe_front.n_mels,
+            "fmin": fe_front.fmin,
+            "fmax": fe_front.fmax,
+            "pad_mode": fe_front.pad_mode,
             "target_frames": fe_front.target_frames,
             "norm_mode": fe_front.norm_mode,
         },
@@ -148,5 +159,9 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint", required=True, type=str)
     parser.add_argument("--output_dir", default="models/checkpoints", type=str)
     parser.add_argument("--output_name", default="music_cotmix_prod", type=str)
+    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--aggregation", choices=["probabilities", "logits"], default="probabilities")
+    parser.add_argument("--model_version", default="")
     args = parser.parse_args()
-    export_onnx(args.backbone, args.checkpoint, args.output_dir, args.output_name)
+    export_onnx(args.backbone, args.checkpoint, args.output_dir, args.output_name,
+                temperature=args.temperature, aggregation=args.aggregation, model_version=args.model_version)

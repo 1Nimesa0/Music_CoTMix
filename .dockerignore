@@ -4,6 +4,7 @@
 .gitignore
 
 # Python cache & virtual environments
+build/
 __pycache__/
 *.py[cod]
 *$py.class
@@ -28,7 +29,10 @@ Music_Genre_EDA_and_Visualization.ipynb
 
 # TorchScript & local large checkpoints (keep cnn & dinov3 .pt)
 models/checkpoints/*.torchscript.pt
+models/local/
 data/MusicGenre/
+data/real_test/
+reports/demo_eval/
 
 # Optimize image size: Keep only essential audio samples (0001 to 0005) for preset demo
 data/audio/*/*_00[1-9]*.wav

@@ -65,7 +65,7 @@ class TestHealthCheckAutomation:
             GET /health
         Expected fields in JSON:
             model_version : non-empty string
-            backbone      : one of ["cnn", "audiocnn", "dinov3"]
+            backbone      : a supported ONNX backbone
         """
         response = trace.get("/health")
         data = response.json()
@@ -73,7 +73,7 @@ class TestHealthCheckAutomation:
         assert "model_version" in data, "[FAIL] 'model_version' missing from /health response"
         assert len(data["model_version"]) > 0, "[FAIL] model_version is empty string"
         assert "backbone" in data, "[FAIL] 'backbone' missing from /health response"
-        assert data["backbone"] in ["cnn", "audiocnn", "dinov3"], (
+        assert data["backbone"] in ["cnn", "audiocnn", "dinov3", "efficientat", "pannscnn14"], (
             f"[FAIL] Unknown backbone '{data['backbone']}'"
         )
         print(
@@ -117,7 +117,7 @@ class TestHealthCheckAutomation:
     # ------------------------------------------------------------------
     # TC-01-D: RAM usage budget
     # ------------------------------------------------------------------
-    def test_memory_usage_within_render_budget(self, trace):
+    def test_memory_usage_within_render_budget(self):
         """
         GIVEN  : Render Free Tier has 512 MB RAM.
         WHEN   : Client sends GET /health after model is fully loaded.
@@ -132,9 +132,19 @@ class TestHealthCheckAutomation:
             CUDA device → budget = 1500 MB (GPU VRAM not counted in RSS)
             CPU  device → budget = 300 MB  (Render Free Tier safe zone)
         """
-        response = trace.get("/health")
-        data = response.json()
+        # Measure the serving process, excluding pytest plugins and earlier tests.
+        import json
+        import os
+        import subprocess
+        import sys
 
+        env = dict(os.environ, MODEL_PATH="models/checkpoints/efficientat.onnx", ORT_THREADS="2")
+        output = subprocess.check_output([
+            sys.executable, "-c",
+            "import json; from app.main import health_check; print(json.dumps(health_check()))",
+        ], env=env, text=True, timeout=60)
+        data = json.loads(output.splitlines()[-1])
+        assert data["backbone"] == "efficientat"
         assert "ram_usage_mb" in data, "[FAIL] 'ram_usage_mb' missing"
         ram_mb = data["ram_usage_mb"]
         device = data.get("device", "cpu")
